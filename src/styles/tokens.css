@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #0b0e14;
+  --color-panel: #121721;
+  --color-muted: #aab6c8;
+}
+
+:root {
+  color-scheme: dark;
+  font-variant-numeric: tabular-nums;
+}

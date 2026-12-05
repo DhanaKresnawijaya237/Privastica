@@ -1,0 +1,71 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { StorageScanEvent, StorageSubtreeResponse } from "../contracts/storage";
+import type { StaticSystemInfo } from "../contracts/system";
+import type { TelemetryFrame } from "../contracts/telemetry";
+import * as mock from "./mockProvider";
+
+export const useMock = import.meta.env.VITE_USE_MOCK === "true";
+
+export async function getStaticSystemInfo(): Promise<StaticSystemInfo> {
+  if (useMock) return mock.getStaticSystemInfo();
+  return invoke("get_static_system_info");
+}
+
+export async function startTelemetryStream(
+  intervalMs: number,
+  onEvent: (frame: TelemetryFrame) => void,
+): Promise<() => void> {
+  if (useMock) return mock.startTelemetryStream(intervalMs, onEvent);
+
+  const channel = new Channel(onEvent);
+  await invoke("start_telemetry_stream", { intervalMs, onEvent: channel });
+  return () => { channel.onmessage = () => {}; };
+}
+
+export async function setTelemetryInterval(intervalMs: number): Promise<void> {
+  if (useMock) return mock.setTelemetryInterval(intervalMs);
+  return invoke("set_telemetry_interval", { intervalMs });
+}
+
+export async function resetSensorMinmax(): Promise<void> {
+  if (useMock) return mock.resetSensorMinmax();
+  return invoke("reset_sensor_minmax");
+}
+
+export async function scanDrive(
+  drive: string,
+  onEvent: (event: StorageScanEvent) => void,
+): Promise<void> {
+  if (useMock) return mock.scanDrive(drive, onEvent);
+  return invoke("scan_drive", { drive, onEvent: new Channel(onEvent) });
+}
+
+export async function cancelScan(drive: string): Promise<void> {
+  if (useMock) return mock.cancelScan(drive);
+  return invoke("cancel_scan", { drive });
+}
+
+export async function getStorageSubtree(
+  drive: string,
+  nodeId: number,
+  maxDepth = 2,
+  minRatio = 0.003,
+): Promise<StorageSubtreeResponse> {
+  if (useMock) return mock.getStorageSubtree(drive, nodeId, maxDepth, minRatio);
+  return invoke("get_storage_subtree", { drive, nodeId, maxDepth, minRatio });
+}
+
+export async function revealInExplorer(path: string): Promise<void> {
+  if (useMock) return mock.revealInExplorer(path);
+  return invoke("reveal_in_explorer", { path });
+}
+
+export async function moveToRecycleBin(drive: string, nodeId: number): Promise<StorageSubtreeResponse> {
+  if (useMock) return mock.moveToRecycleBin(drive, nodeId);
+  return invoke("move_to_recycle_bin", { drive, nodeId });
+}
+
+export async function relaunchAsAdmin(): Promise<void> {
+  if (useMock) return mock.relaunchAsAdmin();
+  return invoke("relaunch_as_admin");
+}
