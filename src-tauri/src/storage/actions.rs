@@ -1,70 +1,68 @@
-use super::{DEFAULT_DEPTH, DEFAULT_RATIO, StorageIndex};
-use crate::contracts::{FileCategory, StorageSubtreeResponse};
+use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
 
-impl StorageIndex {
-    fn detach(&mut self, id: u32) -> Result<u32, String> {
-        let node = self.node(id)?;
-        let parent = node.parent_id.ok_or("The drive root is protected.")?;
-        let (size, files) = (node.size_bytes, node.file_count);
-        let root = self.root_id;
-        self.nodes[(parent - root) as usize]
-            .children_ids
-            .retain(|&child| child != id);
+use super::{FileIdentity, Storage, StorageIndex};
+use crate::contracts::StorageSubtreeResponse;
 
-        let mut removed = vec![id];
-        while let Some(id) = removed.pop() {
-            let node = &mut self.nodes[(id - root) as usize];
-            node.parent_id = None;
-            node.name = String::new();
-            removed.extend(std::mem::take(&mut node.children_ids));
-        }
-
-        let mut next = Some(parent);
-        let mut changed_child = None;
-        while let Some(id) = next {
-            let offset = (id - root) as usize;
-            let (parents, children) = self.nodes.split_at_mut(offset + 1);
-            let node = &mut parents[offset];
-            node.size_bytes = node.size_bytes.saturating_sub(size);
-            node.file_count = node.file_count.saturating_sub(files);
-            if let Some(child) = changed_child
-                && let Some(position) = node.children_ids.iter().position(|&id| id == child)
-            {
-                node.children_ids.remove(position);
-                let key = |id| {
-                    (
-                        std::cmp::Reverse(children[(id - root) as usize - offset - 1].size_bytes),
-                        id,
-                    )
-                };
-                let new_position = node
-                    .children_ids
-                    .partition_point(|&id| key(id) < key(child));
-                node.children_ids.insert(new_position, child);
-            }
-            if self.details[offset].path_rule.is_none() {
-                node.category = node
-                    .children_ids
-                    .first()
-                    .map_or(FileCategory::Other, |&child| {
-                        children[(child - root) as usize - offset - 1]
-                            .category
-                            .clone()
-                    });
-            }
-            next = node.parent_id;
-            changed_child = Some(id);
-        }
-        self.groups = Default::default();
-        Ok(parent)
+fn batch_plan(index: &StorageIndex, ids: &[u32]) -> Result<(Vec<u32>, u32), String> {
+    if ids.is_empty() {
+        return Err("Select at least one item to recycle.".into());
     }
+    let slots = ids
+        .iter()
+        .map(|&id| index.slot(id))
+        .collect::<Result<Vec<_>, _>>()?;
+    if slots.contains(&0) {
+        return Err("The drive root is protected.".into());
+    }
+    let mut remaining: HashSet<_> = slots.iter().copied().collect();
+    let mut seen = HashSet::new();
+    let mut plan = Vec::new();
+    for node in slots {
+        // Deleting a directory already includes all selected descendants.
+        if !index
+            .ancestors(node)
+            .skip(1)
+            .any(|parent| remaining.contains(&parent))
+            && seen.insert(node)
+        {
+            plan.push(node);
+        }
+    }
+    let mut common: Vec<_> = index.ancestors(plan[0]).skip(1).collect();
+    for &node in &plan[1..] {
+        remaining.clear();
+        remaining.extend(index.ancestors(node).skip(1));
+        common.retain(|ancestor| remaining.contains(ancestor));
+    }
+    Ok((plan, common[0]))
+}
+
+fn apply_batch(
+    index: &mut StorageIndex,
+    plan: impl IntoIterator<Item = (u32, FileIdentity)>,
+    mut move_item: impl FnMut(&StorageIndex, u32, FileIdentity) -> Result<(), String>,
+) -> Result<(), String> {
+    for (position, (node, identity)) in plan.into_iter().enumerate() {
+        if let Err(err) = move_item(index, node, identity) {
+            return Err(if position == 0 {
+                err
+            } else {
+                format!("Moved {position} items before the batch stopped. {err}")
+            });
+        }
+        index.detach(node);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
 mod platform {
     use std::ffi::OsString;
     use std::fs::{File, canonicalize};
+    use std::io;
     use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::MetadataExt;
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -82,8 +80,12 @@ mod platform {
     use windows::core::PCWSTR;
 
     use super::*;
-    use crate::storage::walk_scanner::{ALL_SHARE, READ_SHARE, open_path, verify, volume, wide};
-    use crate::storage::{FileIdentity, Storage, drive_root};
+    use crate::storage::arena::RECORD_MASK;
+    use crate::storage::query::ViewOptions;
+    use crate::storage::walk_scanner::{
+        self, ALL_SHARE, READ_SHARE, VolumeInfo, filetime_unix, open_path, verify, volume, wide,
+    };
+    use crate::storage::{ScanProgress, check_cancel, drive_root};
 
     fn valid_component(name: &str) -> bool {
         !name.is_empty()
@@ -105,64 +107,104 @@ mod platform {
         .any(|protected| name.eq_ignore_ascii_case(protected))
     }
 
+    struct GuardedPath {
+        path: PathBuf,
+        identity: FileIdentity,
+        is_ntfs: bool,
+        _guards: Vec<File>,
+    }
+
     fn guarded_path(
         index: &StorageIndex,
         drive: &str,
-        id: u32,
+        node: u32,
         recycle: bool,
-    ) -> Result<(PathBuf, Vec<File>, bool), String> {
-        let mut chain = Vec::new();
-        let mut next = Some(id);
-        while let Some(id) = next {
-            let offset = index
-                .offset(id)
-                .ok_or("Storage item is no longer available. Refresh the scan.")?;
-            let node = &index.nodes[offset];
-            chain.push((node, index.details[offset].identity));
-            next = node.parent_id;
-        }
-        chain.reverse();
-        if recycle && (chain.len() == 1 || protected(&chain[1].0.name)) {
+    ) -> Result<GuardedPath, String> {
+        let chain: Vec<_> = index.ancestors(node).collect();
+        if recycle && (chain.len() == 1 || protected(index.name(chain[chain.len() - 2]))) {
             return Err("This location is protected.".into());
         }
         let root = Path::new(drive);
-        let canonical_root = PathBuf::from(format!(r"\\?\{drive}"));
-        if canonicalize(root).map_err(|err| err.to_string())? != canonical_root {
+        let mut canonical = PathBuf::from(format!(r"\\?\{drive}"));
+        if canonicalize(root).map_err(|err| err.to_string())? != canonical {
             return Err("The drive root redirects to another location.".into());
         }
         let info = volume(root)?;
+        if info.identity != index.identity {
+            return Err("The drive changed after the scan.".into());
+        }
         let mut path = PathBuf::from(drive);
-        let mut canonical = canonical_root;
-        let mut guards = Vec::new();
-        let len = chain.len();
-        for (position, (node, identity)) in chain.into_iter().enumerate() {
-            if position != 0 {
-                if !valid_component(&node.name) {
+        let mut guards = Vec::with_capacity(chain.len());
+        let mut identity = info.identity;
+        for &slot in chain.iter().rev() {
+            if slot != 0 {
+                let name = index.name(slot);
+                if !valid_component(name) {
                     return Err("This item cannot safely be addressed through Explorer.".into());
                 }
-                path.push(&node.name);
-                canonical.push(&node.name);
+                path.push(name);
+                canonical.push(name);
             }
-            let share = if recycle && position + 1 == len {
+            let share = if recycle && slot == node {
                 READ_SHARE | FILE_SHARE_DELETE.0
             } else {
                 READ_SHARE
             };
             let handle = open_path(&path, share)
                 .map_err(|err| format!("Cannot open storage item: {err}"))?;
-            let current = verify(&handle, info.is_ntfs)
+            let (current, directory) = verify(&handle, info.is_ntfs)
                 .map_err(|err| format!("Cannot verify storage item: {err}"))?;
-            if current != (identity, node.is_dir) {
+            let lookup = index
+                .mft
+                .as_ref()
+                .filter(|lookup| lookup.has_reference(slot));
+            let reference_mismatch = lookup.is_some_and(|lookup| {
+                if slot == 0 {
+                    current.id & u128::from(RECORD_MASK) != 5
+                } else {
+                    u64::try_from(current.id)
+                        .ok()
+                        .and_then(|id| lookup.slot(id))
+                        != Some(slot)
+                }
+            });
+            if current.volume != info.identity.volume
+                || directory != index.is_dir(slot)
+                || (slot == 0 && current != index.identity)
+                || reference_mismatch
+            {
                 return Err(
                     "This item changed after the scan. Refresh the scan and try again.".into(),
                 );
             }
+            if recycle
+                && slot == node
+                && lookup.is_none()
+                && index.modified_unix[slot as usize] != 0
+            {
+                let metadata = handle.metadata().map_err(|err| err.to_string())?;
+                if filetime_unix(metadata.last_write_time()) != index.modified_unix[slot as usize]
+                    || (!directory
+                        && metadata.file_size().div_ceil(4096).saturating_mul(4096)
+                            != index.sizes[slot as usize])
+                {
+                    return Err(
+                        "This item changed after the scan. Refresh the scan and try again.".into(),
+                    );
+                }
+            }
+            identity = current;
             guards.push(handle);
         }
         if canonicalize(&path).map_err(|err| err.to_string())? != canonical {
             return Err("The storage item redirects to another location.".into());
         }
-        Ok((path, guards, info.is_ntfs))
+        Ok(GuardedPath {
+            path,
+            identity,
+            is_ntfs: info.is_ntfs,
+            _guards: guards,
+        })
     }
 
     pub fn reveal_in_explorer(storage: &Storage, input: &str) -> Result<(), String> {
@@ -173,9 +215,9 @@ mod platform {
             return Err("Provide the absolute path of a scanned item.".into());
         }
         let drive = drive_root(prefix)?;
-        let index = storage.indexes.read().unwrap();
-        let index = index.get(&drive).ok_or("Scan this drive first.")?;
-        let mut id = index.root_id;
+        let indexes = storage.indexes.read().unwrap();
+        let index = indexes.get(&drive).ok_or("Scan this drive first.")?;
+        let mut node = 0;
         for part in input[3..]
             .split(['\\', '/'])
             .filter(|part| !part.is_empty())
@@ -183,22 +225,21 @@ mod platform {
             if !valid_component(part) {
                 return Err("Provide the absolute path of a scanned item.".into());
             }
-            let node = index.node(id)?;
-            let child = node
-                .children_ids
+            node = index
+                .children(node)
                 .iter()
-                .find(|&&child| index.nodes[(child - index.root_id) as usize].name == part)
+                .copied()
+                .find(|&child| index.name(child) == part)
                 .or_else(|| {
-                    node.children_ids.iter().find(|&&child| {
-                        index.nodes[(child - index.root_id) as usize]
-                            .name
-                            .eq_ignore_ascii_case(part)
-                    })
+                    index
+                        .children(node)
+                        .iter()
+                        .copied()
+                        .find(|&child| index.name(child).eq_ignore_ascii_case(part))
                 })
                 .ok_or("This path is not present in the scan.")?;
-            id = *child;
         }
-        let (path, _guards, _) = guarded_path(index, &drive, id, false)?;
+        let guarded = guarded_path(index, &drive, node, false)?;
         let mut windows_dir = [0u16; 260];
         let len = unsafe { GetWindowsDirectoryW(Some(&mut windows_dir)) } as usize;
         if len == 0 || len >= windows_dir.len() {
@@ -207,10 +248,10 @@ mod platform {
         let explorer_path =
             PathBuf::from(OsString::from_wide(&windows_dir[..len])).join("explorer.exe");
         let mut explorer = Command::new(explorer_path);
-        if id == index.root_id {
-            explorer.arg(path);
+        if node == 0 {
+            explorer.arg(&guarded.path);
         } else {
-            explorer.raw_arg(format!("/select,\"{}\"", path.display()));
+            explorer.raw_arg(format!("/select,\"{}\"", guarded.path.display()));
         }
         explorer
             .spawn()
@@ -271,10 +312,10 @@ mod platform {
         Ok(())
     }
 
-    pub fn move_to_recycle_bin(
+    pub fn move_many_to_recycle_bin(
         storage: &Storage,
         drive: &str,
-        node_id: u32,
+        node_ids: &[u32],
     ) -> Result<StorageSubtreeResponse, String> {
         let drive = drive_root(drive)?;
         let root = wide(Path::new(&drive));
@@ -290,39 +331,102 @@ mod platform {
         }
         let mut indexes = storage.indexes.write().unwrap();
         let index = indexes.get_mut(&drive).ok_or("Scan this drive first.")?;
-        let (path, _guards, is_ntfs) = guarded_path(index, &drive, node_id, true)?;
-        let offset = index
-            .offset(node_id)
-            .ok_or("Storage item is no longer available.")?;
-        recycle(&path, index.details[offset].identity, is_ntfs)?;
-        match open_path(&path, ALL_SHARE) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            _ => {
-                return Err(
-                    "Windows did not confirm that the storage item was recycled. Refresh the scan."
-                        .into(),
-                );
-            }
-        }
-        let parent = index.detach(node_id)?;
-        index.subtree(parent, DEFAULT_DEPTH, DEFAULT_RATIO)
+        let (plan, parent) = batch_plan(index, node_ids)?;
+        let identities = plan
+            .iter()
+            .map(|&node| guarded_path(index, &drive, node, true).map(|guard| guard.identity))
+            .collect::<Result<Vec<_>, _>>()?;
+        apply_batch(
+            index,
+            plan.into_iter().zip(identities),
+            |index, node, identity| {
+                let guard = guarded_path(index, &drive, node, true)?;
+                if guard.identity != identity {
+                    return Err("This item changed while preparing the batch.".into());
+                }
+                recycle(&guard.path, identity, guard.is_ntfs)?;
+                match open_path(&guard.path, ALL_SHARE) {
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Ok(handle)
+                        if verify(&handle, guard.is_ntfs)
+                            .is_ok_and(|(current, _)| current != identity) =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(
+                        "Windows did not confirm that the item was recycled. Refresh the scan."
+                            .into(),
+                    ),
+                }
+            },
+        )?;
+        index.subtree(index.root_id + parent, ViewOptions::default())
     }
 
+    pub(in crate::storage) fn rescan_folder(
+        storage: &Storage,
+        drive: &str,
+        node_id: u32,
+        cancel: &AtomicBool,
+    ) -> Result<StorageSubtreeResponse, String> {
+        let (guard, info) = {
+            let indexes = storage.indexes.read().unwrap();
+            let index = indexes.get(drive).ok_or("Scan this drive first.")?;
+            let node = index.slot(node_id)?;
+            if !index.is_dir(node) {
+                return Err("Choose a folder to rescan.".into());
+            }
+            let guard = guarded_path(index, drive, node, false)?;
+            let info = VolumeInfo {
+                total_bytes: index.total_drive_bytes,
+                is_ntfs: guard.is_ntfs,
+                identity: guard.identity,
+            };
+            (guard, info)
+        };
+        let mut fresh = walk_scanner::scan(&guard.path, &info, cancel, &ScanProgress::default())?;
+        fresh.build_rows(cancel)?;
+        let mut indexes = storage.indexes.write().unwrap();
+        check_cancel(cancel)?;
+        let index = indexes.get_mut(drive).ok_or("Scan this drive first.")?;
+        index.replace_folder(index.slot(node_id)?, &fresh)?;
+        index.subtree(node_id, ViewOptions::default())
+    }
 }
 
 #[cfg(windows)]
-pub use platform::{move_to_recycle_bin, reveal_in_explorer};
+pub(super) use platform::rescan_folder;
+#[cfg(windows)]
+pub use platform::{move_many_to_recycle_bin, reveal_in_explorer};
 
 #[cfg(not(windows))]
-pub fn reveal_in_explorer(_: &super::Storage, _: &str) -> Result<(), String> {
+pub fn reveal_in_explorer(_: &Storage, _: &str) -> Result<(), String> {
     Err("Explorer is available on Windows.".into())
 }
 
 #[cfg(not(windows))]
-pub fn move_to_recycle_bin(
-    _: &super::Storage,
+pub fn move_many_to_recycle_bin(
+    _: &Storage,
     _: &str,
-    _: u32,
+    _: &[u32],
 ) -> Result<StorageSubtreeResponse, String> {
     Err("The Recycle Bin is available on Windows.".into())
+}
+
+pub fn move_to_recycle_bin(
+    storage: &Storage,
+    drive: &str,
+    node_id: u32,
+) -> Result<StorageSubtreeResponse, String> {
+    move_many_to_recycle_bin(storage, drive, &[node_id])
+}
+
+#[cfg(not(windows))]
+pub(super) fn rescan_folder(
+    _: &Storage,
+    _: &str,
+    _: u32,
+    _: &AtomicBool,
+) -> Result<StorageSubtreeResponse, String> {
+    Err("Storage scanning is available on Windows.".into())
 }

@@ -11,13 +11,14 @@ export interface StorageNode {
   fileCount: number;
   category: FileCategory;
   childrenIds: number[];
+  modifiedUnix?: number;
 }
 
-export type ScanMethod = "mft" | "walk";
+export type ScanMethod = "mft" | "usn" | "walk";
 
 export type StorageScanEvent =
   | { type: "progress"; scannedFiles: number; scannedBytes: number; method: ScanMethod }
-  | { type: "complete"; rootId: number; totalBytes: number; durationMs: number; method: ScanMethod }
+  | { type: "complete"; rootId: number; totalBytes: number; durationMs: number; method: ScanMethod; fallbackReason?: string }
   | { type: "error"; message: string };
 
 export interface StorageBreadcrumb {
@@ -31,4 +32,32 @@ export interface StorageSubtreeResponse {
   breadcrumb: StorageBreadcrumb[];
   nodes: StorageNode[];
   totalDriveBytes: number;
+  categoryTotals: Record<FileCategory, number>;
+}
+
+export type StorageGroupBy = "folders" | "category" | "extension" | "age";
+
+export type StorageFilterPreset = "all" | "dev_caches" | "temp_caches" | "large_1gb" | "stale_6mo";
+
+export interface BloatBucket {
+  totalBytes: number;
+  itemCount: number;
+  topNodes: StorageNode[];
+}
+
+export interface BloatSummary {
+  devCaches: BloatBucket;
+  tempCaches: BloatBucket;
+  largeFiles: BloatBucket;
+  staleFiles: BloatBucket;
+}
+
+export interface StorageSearchHit {
+  node: StorageNode;
+  path: string;
+}
+
+export interface StorageSearchResponse {
+  hits: StorageSearchHit[];
+  truncated: boolean;
 }

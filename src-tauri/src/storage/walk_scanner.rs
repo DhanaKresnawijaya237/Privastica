@@ -11,25 +11,28 @@ pub(super) struct VolumeInfo {
 
 #[cfg(windows)]
 mod platform {
-    use std::collections::{HashMap, HashSet};
+    use std::ffi::OsString;
     use std::fs::{File, OpenOptions};
     use std::io;
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
     use std::path::PathBuf;
-    use std::sync::atomic::Ordering::Relaxed;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-    use jwalk::WalkDirGeneric;
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
+        HANDLE,
+    };
     use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_COMPRESSION_INFO,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FILE_STANDARD_INFO, FileCompressionInfo, FileIdInfo, FileStandardInfo, GetDiskFreeSpaceExW,
+        FIND_FIRST_EX_FLAGS, FIND_FIRST_EX_LARGE_FETCH, FileIdInfo, FindClose, FindExInfoBasic,
+        FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetDiskFreeSpaceExW,
         GetFileInformationByHandle, GetFileInformationByHandleEx, GetVolumeInformationW,
+        WIN32_FIND_DATAW,
     };
     use windows::core::PCWSTR;
 
@@ -53,28 +56,21 @@ mod platform {
             .open(path)
     }
 
-    #[derive(Debug)]
-    struct Entry {
-        identity: FileIdentity,
-        is_dir: bool,
-        bytes: u64,
-    }
-
-    fn probe(file: &File, is_ntfs: bool, measure: bool) -> io::Result<Entry> {
+    pub(in crate::storage) fn verify(
+        file: &File,
+        is_ntfs: bool,
+    ) -> io::Result<(FileIdentity, bool)> {
         let handle = HANDLE(file.as_raw_handle());
-        let mut file_info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe { GetFileInformationByHandle(handle, &mut file_info) }.map_err(io::Error::other)?;
-        let attributes = file_info.dwFileAttributes;
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(io::Error::other)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
             return Err(io::Error::other("Reparse point"));
         }
-        let identity = if is_ntfs {
-            FileIdentity {
-                volume: u64::from(file_info.dwVolumeSerialNumber),
-                id: (u128::from(file_info.nFileIndexHigh) << 32)
-                    | u128::from(file_info.nFileIndexLow),
-            }
-        } else {
+        let mut identity = FileIdentity {
+            volume: u64::from(info.dwVolumeSerialNumber),
+            id: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+        };
+        if !is_ntfs {
             let mut id = FILE_ID_INFO::default();
             if unsafe {
                 GetFileInformationByHandleEx(
@@ -86,65 +82,24 @@ mod platform {
             }
             .is_ok()
             {
-                FileIdentity {
+                identity = FileIdentity {
                     volume: id.VolumeSerialNumber,
                     id: u128::from_le_bytes(id.FileId.Identifier),
-                }
-            } else {
-                FileIdentity {
-                    volume: u64::from(file_info.dwVolumeSerialNumber),
-                    id: (u128::from(file_info.nFileIndexHigh) << 32)
-                        | u128::from(file_info.nFileIndexLow),
-                }
+                };
             }
-        };
+        }
         if identity.id == 0 {
             return Err(io::Error::other("File identity is unavailable"));
         }
-        let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-        let mut bytes = 0;
-        if measure && !is_dir {
-            let uses_compression =
-                attributes & (FILE_ATTRIBUTE_COMPRESSED.0 | FILE_ATTRIBUTE_SPARSE_FILE.0) != 0;
-            if uses_compression {
-                let mut info = FILE_COMPRESSION_INFO::default();
-                unsafe {
-                    GetFileInformationByHandleEx(
-                        handle,
-                        FileCompressionInfo,
-                        (&mut info as *mut FILE_COMPRESSION_INFO).cast(),
-                        size_of::<FILE_COMPRESSION_INFO>() as u32,
-                    )
-                }
-                .map_err(io::Error::other)?;
-                bytes = info.CompressedFileSize.max(0) as u64;
-            } else {
-                let mut info = FILE_STANDARD_INFO::default();
-                unsafe {
-                    GetFileInformationByHandleEx(
-                        handle,
-                        FileStandardInfo,
-                        (&mut info as *mut FILE_STANDARD_INFO).cast(),
-                        size_of::<FILE_STANDARD_INFO>() as u32,
-                    )
-                }
-                .map_err(io::Error::other)?;
-                bytes = info.AllocationSize.max(0) as u64;
-            }
-        }
-        Ok(Entry {
+        Ok((
             identity,
-            is_dir,
-            bytes,
-        })
+            info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        ))
     }
 
-    pub(in crate::storage) fn verify(
-        file: &File,
-        is_ntfs: bool,
-    ) -> io::Result<(FileIdentity, bool)> {
-        let entry = probe(file, is_ntfs, false)?;
-        Ok((entry.identity, entry.is_dir))
+    pub(in crate::storage) fn filetime_unix(ticks: u64) -> u32 {
+        const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+        u32::try_from(ticks.saturating_sub(UNIX_EPOCH_TICKS) / 10_000_000).unwrap_or(u32::MAX)
     }
 
     pub(in crate::storage) fn volume(root: &Path) -> Result<VolumeInfo, String> {
@@ -185,127 +140,201 @@ mod platform {
         })
     }
 
-    struct DirectoryGuard {
-        _file: File,
-        _parent: Option<Arc<DirectoryGuard>>,
+    struct FindHandle(HANDLE);
+
+    impl Drop for FindHandle {
+        fn drop(&mut self) {
+            let _ = unsafe { FindClose(self.0) };
+        }
+    }
+
+    struct Entry {
+        name: OsString,
+        is_dir: bool,
+        bytes: u64,
+        modified: u32,
+    }
+
+    fn enumerate(dir: &Path, cancel: &AtomicBool) -> Result<Vec<Entry>, windows::core::Error> {
+        let pattern = wide(&dir.join("*"));
+        let mut data = WIN32_FIND_DATAW::default();
+        let mut first = |flags| unsafe {
+            FindFirstFileExW(
+                PCWSTR(pattern.as_ptr()),
+                FindExInfoBasic,
+                (&mut data as *mut WIN32_FIND_DATAW).cast(),
+                FindExSearchNameMatch,
+                None,
+                flags,
+            )
+        };
+        let mut result = first(FIND_FIRST_EX_LARGE_FETCH);
+        if result.as_ref().is_err_and(|err| {
+            [
+                ERROR_INVALID_PARAMETER.to_hresult(),
+                ERROR_NOT_SUPPORTED.to_hresult(),
+            ]
+            .contains(&err.code())
+        }) {
+            result = first(FIND_FIRST_EX_FLAGS(0));
+        }
+        let handle = match result {
+            Ok(handle) => FindHandle(handle),
+            Err(err) if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        let mut entries = Vec::new();
+        loop {
+            if cancel.load(Relaxed) {
+                break;
+            }
+            let name =
+                &data.cFileName[..data.cFileName.iter().position(|&ch| ch == 0).unwrap_or(260)];
+            if !matches!(name, [46] | [46, 46])
+                && data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+            {
+                let is_dir = data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+                let size = (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow);
+                let time = data.ftLastWriteTime;
+                entries.push(Entry {
+                    name: OsString::from_wide(name),
+                    is_dir,
+                    bytes: if is_dir {
+                        0
+                    } else {
+                        size.div_ceil(4096).saturating_mul(4096)
+                    },
+                    modified: filetime_unix(
+                        (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime),
+                    ),
+                });
+            }
+            if let Err(err) = unsafe { FindNextFileW(handle.0, &mut data) } {
+                if err.code() != ERROR_NO_MORE_FILES.to_hresult() {
+                    return Err(err);
+                }
+                break;
+            }
+        }
+        Ok(entries)
+    }
+
+    struct Walk<'a> {
+        index: Mutex<StorageIndex>,
+        error: Mutex<Option<String>>,
+        cancel: &'a AtomicBool,
+        progress: &'a ScanProgress,
+        files: AtomicU64,
+        bytes: AtomicU64,
+    }
+
+    impl Walk<'_> {
+        fn directory<'scope>(
+            &'scope self,
+            scope: &rayon::Scope<'scope>,
+            path: PathBuf,
+            parent: u32,
+        ) {
+            if self.cancel.load(Relaxed) {
+                return;
+            }
+            let entries = match enumerate(&path, self.cancel) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    if parent == 0 {
+                        *self.error.lock().unwrap() = Some(format!("Cannot read scan root: {err}"));
+                    }
+                    return;
+                }
+            };
+            let mut dirs = Vec::new();
+            let mut files = 0;
+            let mut bytes = 0u64;
+            {
+                let mut index = self.index.lock().unwrap();
+                for entry in entries {
+                    let added = index.add(
+                        parent,
+                        &entry.name.to_string_lossy(),
+                        entry.is_dir,
+                        entry.bytes,
+                        entry.modified,
+                    );
+                    let node = match added {
+                        Ok(node) => node,
+                        Err(err) => {
+                            *self.error.lock().unwrap() = Some(err);
+                            self.cancel.store(true, Relaxed);
+                            return;
+                        }
+                    };
+                    if entry.is_dir {
+                        dirs.push((path.join(entry.name), node));
+                    } else {
+                        files += 1;
+                        bytes = bytes.saturating_add(entry.bytes);
+                    }
+                }
+            }
+            self.files.fetch_add(files, Relaxed);
+            self.bytes.fetch_add(bytes, Relaxed);
+            if files > 0 {
+                self.progress.update(
+                    ScanMethod::Walk,
+                    self.files.load(Relaxed),
+                    self.bytes.load(Relaxed),
+                );
+            }
+            for (path, node) in dirs {
+                scope.spawn(move |scope| self.directory(scope, path, node));
+            }
+        }
     }
 
     pub(in crate::storage) fn scan(
         root: &Path,
         volume: &VolumeInfo,
-        cancel: &Arc<AtomicBool>,
+        cancel: &AtomicBool,
         progress: &ScanProgress,
     ) -> Result<StorageIndex, String> {
         let mut index = StorageIndex::new(root, volume.total_bytes, volume.identity);
         let root_file =
-            open_path(root, READ_SHARE).map_err(|err| format!("Cannot pin drive root: {err}"))?;
-        let (root_identity, _) =
+            open_path(root, ALL_SHARE).map_err(|err| format!("Cannot open scan root: {err}"))?;
+        let (identity, is_dir) =
             verify(&root_file, volume.is_ntfs).map_err(|err| err.to_string())?;
-        if root_identity != volume.identity {
-            return Err("The drive changed during the scan.".into());
+        if identity != volume.identity || !is_dir {
+            return Err("The scan root changed during the scan.".into());
         }
-        let root_guard = Arc::new(DirectoryGuard {
-            _file: root_file,
-            _parent: None,
-        });
-        let pending_dirs = Mutex::new(HashMap::<PathBuf, Arc<DirectoryGuard>>::from([(
-            root.into(),
-            root_guard,
-        )]));
-        let is_ntfs = volume.is_ntfs;
-        let volume_id = volume.identity.volume;
-        let worker_cancel = cancel.clone();
-        let walker = WalkDirGeneric::<((), Option<Entry>)>::new(root)
-            .skip_hidden(false)
-            .follow_links(false)
-            .process_read_dir(move |depth, path, _, entries| {
-                if depth.is_none() {
-                    return;
-                }
-                let parent = pending_dirs.lock().unwrap().remove(path);
-                let Some(parent) = parent else {
-                    entries.clear();
-                    return;
-                };
-                entries.retain_mut(|result| {
-                    if worker_cancel.load(Relaxed) {
-                        return false;
-                    }
-                    let Ok(entry) = result else { return false };
-                    if entry.path_is_symlink() {
-                        return false;
-                    }
-                    let path = entry.path();
-                    let children = entry.read_children_path.is_some();
-                    let share = if children { READ_SHARE } else { ALL_SHARE };
-                    let Ok(file) = open_path(&path, share) else {
-                        return false;
-                    };
-                    let Ok(info) = probe(&file, is_ntfs, true) else {
-                        return false;
-                    };
-                    if info.identity.volume != volume_id || info.is_dir != children {
-                        return false;
-                    }
-                    if children {
-                        let guard = DirectoryGuard {
-                            _file: file,
-                            _parent: Some(parent.clone()),
-                        };
-                        pending_dirs.lock().unwrap().insert(path, Arc::new(guard));
-                    }
-                    entry.client_state = Some(info);
-                    true
-                });
-            });
-
-        let mut parents = vec![0];
-        let mut seen_files = HashSet::new();
-        let mut bytes = 0u64;
-        let mut files = 0u64;
-        for entry in walker {
-            check_cancel(cancel)?;
-            let Ok(entry) = entry else { continue };
-            if entry.depth == 0 {
-                if let Some(error) = entry.read_children_error {
-                    return Err(format!("Cannot read drive root: {error}"));
-                }
-                continue;
-            }
-            let Some(info) = entry.client_state else {
-                continue;
-            };
-            if !info.is_dir && !seen_files.insert(info.identity) {
-                continue;
-            }
-            let parent = parents[entry.depth - 1];
-            let id = index.add(
-                parent,
-                entry.file_name.to_string_lossy().into_owned(),
-                info.is_dir,
-                info.bytes,
-                info.identity,
-            );
-            if info.is_dir {
-                parents.truncate(entry.depth);
-                parents.push(id);
-            } else {
-                files += 1;
-                bytes = bytes.saturating_add(info.bytes);
-                if files % 256 == 0 {
-                    progress.update(ScanMethod::Walk, files, bytes);
-                }
-            }
+        let modified = root_file
+            .metadata()
+            .map_err(|err| err.to_string())?
+            .last_write_time();
+        index.modified_unix[0] = filetime_unix(modified);
+        let walk = Walk {
+            index: Mutex::new(index),
+            error: Mutex::new(None),
+            cancel,
+            progress,
+            files: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+        };
+        // Keep extended-length paths for enumeration and the ordinary drive path in the arena.
+        let path = std::fs::canonicalize(root).map_err(|err| err.to_string())?;
+        rayon::scope(|scope| walk.directory(scope, path, 0));
+        if let Some(err) = walk.error.into_inner().unwrap() {
+            return Err(err);
         }
         check_cancel(cancel)?;
-        progress.update(ScanMethod::Walk, files, bytes);
-        Ok(index)
+        Ok(walk.index.into_inner().unwrap())
     }
-
 }
 
 #[cfg(windows)]
-pub(super) use platform::{ALL_SHARE, READ_SHARE, open_path, scan, verify, volume, wide};
+pub(in crate::storage) use platform::{
+    ALL_SHARE, READ_SHARE, filetime_unix, open_path, verify, wide,
+};
+#[cfg(windows)]
+pub(super) use platform::{scan, volume};
 
 #[cfg(not(windows))]
 pub(super) fn volume(_: &Path) -> Result<VolumeInfo, String> {
@@ -316,7 +345,7 @@ pub(super) fn volume(_: &Path) -> Result<VolumeInfo, String> {
 pub(super) fn scan(
     _: &Path,
     _: &VolumeInfo,
-    _: &std::sync::Arc<AtomicBool>,
+    _: &AtomicBool,
     _: &ScanProgress,
 ) -> Result<StorageIndex, String> {
     Err("Storage scanning is available on Windows.".into())

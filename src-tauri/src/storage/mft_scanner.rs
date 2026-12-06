@@ -3,18 +3,10 @@ use std::sync::atomic::AtomicBool;
 
 use super::{ScanProgress, StorageIndex, walk_scanner::VolumeInfo};
 
-#[cfg(any(windows, test))]
-use super::{FileIdentity, check_cancel};
-#[cfg(any(windows, test))]
-use std::collections::HashMap;
-
-#[cfg(any(windows, test))]
-struct Record {
-    reference: u64,
-    parent: u64,
-    name: String,
-    is_dir: bool,
-    bytes: u64,
+#[cfg(windows)]
+pub(super) fn raw_volume(root: &Path) -> Result<ntfs_reader::Volume, String> {
+    let raw_path = format!(r"\\.\{}", root.to_string_lossy().trim_end_matches('\\'));
+    ntfs_reader::Volume::new(raw_path).map_err(|err| err.to_string())
 }
 
 #[cfg(windows)]
@@ -24,205 +16,307 @@ pub(super) fn scan(
     cancel: &AtomicBool,
     progress: &ScanProgress,
 ) -> Result<StorageIndex, String> {
-    use ntfs_reader::{ExtentLocation, Mft, NtfsAttributeType, Volume};
-    use windows::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
-    };
+    use std::collections::HashMap;
+    use std::io::Read;
 
-    use super::walk_scanner::{ALL_SHARE, open_path, verify};
+    use ntfs_reader::{Journal, JournalOptions, MftScan, NtfsAttributeType};
+    use rayon::prelude::*;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    use super::arena::{MftLookup, NONE, RECORD_MASK};
+    use super::check_cancel;
     use crate::contracts::ScanMethod;
 
-    let root_file = open_path(root, ALL_SHARE).map_err(|err| err.to_string())?;
-    let (identity, _) = verify(&root_file, true).map_err(|err| err.to_string())?;
-    if identity != volume.identity {
-        return Err("The drive changed during the scan.".into());
-    }
-    let raw_path = format!(r"\\.\{}", root.to_string_lossy().trim_end_matches('\\'));
-    let raw = Volume::new(&raw_path).map_err(|err| err.to_string())?;
-    let cluster_size = raw.cluster_size();
-    let mft = Mft::new(raw).map_err(|err| err.to_string())?;
-    check_cancel(cancel)?;
-    let root_record = mft
-        .record(5)
-        .filter(|record| record.is_used() && record.is_directory())
-        .ok_or("The NTFS root record is unavailable.")?;
-    let root_reference = root_record.reference();
-    if u128::from(root_reference) != identity.id {
+    if volume.identity.id & u128::from(RECORD_MASK) != 5 {
         return Err("The raw NTFS volume does not match the drive root.".into());
     }
-
-    let mut records = Vec::new();
-    let mut seen = HashMap::new();
-    let mut bytes = 0u64;
-    let mut files = 0u64;
-    for (position, file) in mft.files().enumerate() {
-        if position % 256 == 0 {
-            check_cancel(cancel)?;
-            progress.update(ScanMethod::Mft, files, bytes);
+    let raw = raw_volume(root)?;
+    let cursor = match Journal::new(raw.clone(), JournalOptions::default()) {
+        Ok(journal) => Some(journal.position()),
+        Err(err) => {
+            eprintln!(
+                "Cannot checkpoint the NTFS journal for {}: {err}",
+                root.display()
+            );
+            None
         }
-        if file.number() == 5 || seen.contains_key(&file.number()) {
-            continue;
-        }
-        let Some(name) = file.best_name().filter(|name| !name.is_dos_alias()) else {
-            continue;
-        };
-        let attributes = file
-            .standard_information()
-            .map_or(0, |info| info.file_attributes());
-        if name.is_reparse_point() || attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            continue;
-        }
-        let is_dir = file.is_directory();
-        let sparse = attributes & FILE_ATTRIBUTE_SPARSE_FILE.0 != 0;
-        let compressed = attributes & FILE_ATTRIBUTE_COMPRESSED.0 != 0;
-        let size = if is_dir {
-            0
-        } else if sparse || compressed {
-            allocated_by_id(&root_file, file.reference()).unwrap_or_else(|| {
-                file.open_stream(None).map_or(0, |stream| {
-                    stream
-                        .extents()
-                        .iter()
-                        .filter(|extent| {
-                            matches!(
-                                extent.location,
-                                ExtentLocation::Volume { .. } | ExtentLocation::Resident
-                            )
-                        })
-                        .fold(0u64, |total, extent| total.saturating_add(extent.length))
-                })
-            })
-        } else {
-            file.attributes()
-                .filter(|attribute| attribute.attribute_type() == Some(NtfsAttributeType::Data))
-                .filter_map(|attribute| {
-                    let size = attribute.value_size()?;
-                    Some(if attribute.is_resident() {
-                        size
-                    } else {
-                        size.div_ceil(cluster_size).saturating_mul(cluster_size)
-                    })
-                })
-                .fold(0u64, u64::saturating_add)
-        };
-        if !is_dir {
-            bytes = bytes.saturating_add(size);
-            files += 1;
-        }
-        seen.insert(file.number(), records.len());
-        records.push(Record {
-            reference: file.reference(),
-            parent: name.parent_reference(),
-            name: name.to_string(),
-            is_dir,
-            bytes: size,
-        });
+    };
+    let cluster = raw.cluster_size();
+    let record_size = raw.file_record_size() as usize;
+    let mut scan = MftScan::new(raw).map_err(|err| err.to_string())?;
+    if scan.record_count() > u64::from(u32::MAX) {
+        return Err("This volume exceeds the supported MFT record range.".into());
     }
-    drop(mft);
-    progress.update(ScanMethod::Mft, files, bytes);
-    build(root, volume, root_reference, records, &seen, cancel)
+    let mut index = StorageIndex::new(root, volume.total_bytes, volume.identity);
+    let mut lookup = MftLookup::default();
+    lookup.cursor = cursor;
+    lookup
+        .mft_to_node
+        .resize(scan.record_count() as usize, NONE);
+    let mut parent_refs = vec![0];
+    let mut extensions = HashMap::<u64, u64>::new();
+    let mut stream = None;
+    let mut packed = Vec::new();
+    let mut allocations = Vec::new();
+    let (mut files, mut bytes) = (0, 0u64);
+    while let Some(chunk) = scan.next_chunk().map_err(|err| err.to_string())? {
+        check_cancel(cancel)?;
+        if stream.is_none() {
+            let root_record = chunk
+                .record(5)
+                .filter(|file| file.is_used() && file.is_directory())
+                .ok_or("The NTFS root record is unavailable.")?;
+            lookup.insert(0, root_record.reference());
+            index.modified_unix[0] = root_record
+                .standard_information()
+                .map_or(0, |info| unix_seconds(info.modified().unix_timestamp()));
+            stream = Some(
+                chunk
+                    .record(0)
+                    .ok_or("The NTFS MFT record is unavailable.")?
+                    .open_stream(None)
+                    .map_err(|err| err.to_string())?,
+            );
+        }
+        let records = chunk.records();
+        packed.resize((records.end - records.start) as usize * record_size, 0);
+        stream
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut packed)
+            .map_err(|err| format!("Cannot read NTFS allocation headers: {err}"))?;
+        // ntfs-reader 0.6 exposes logical sizes, and its stream layout rejects compressed runs.
+        // Read the same MFT window in bulk to use the physical allocation fields in $DATA.
+        packed
+            .par_chunks_mut(record_size)
+            .map(allocation)
+            .collect_into_vec(&mut allocations);
+        for decoded in allocations.iter().flatten() {
+            if decoded.base != 0 && decoded.bytes != 0 {
+                let size = extensions.entry(decoded.base).or_default();
+                *size = size.saturating_add(decoded.bytes);
+            }
+        }
+        for file in chunk.files() {
+            if file.number() == 5 {
+                continue;
+            }
+            let Some(name) = file.best_name().filter(|name| !name.is_dos_alias()) else {
+                continue;
+            };
+            let info = file.standard_information();
+            let attributes = info.as_ref().map_or(0, |info| info.file_attributes());
+            let is_dir = file.is_directory();
+            if name.is_reparse_point() || attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                // WOF files redirect data reads, but own an allocated stream on this volume.
+                let wof = !is_dir
+                    && file.attributes().any(|attr| {
+                        attr.attribute_type() == Some(NtfsAttributeType::ReparsePoint)
+                            && attr
+                                .resident()
+                                .is_some_and(|value| value.starts_with(&[0x17, 0, 0, 0x80]))
+                    });
+                if !wof {
+                    continue;
+                }
+            }
+            let modified = info.map_or(0, |info| unix_seconds(info.modified().unix_timestamp()));
+            let size = if is_dir {
+                0
+            } else if let Some(data) = allocations[(file.number() - records.start) as usize]
+                .as_ref()
+                .filter(|data| data.sequence == (file.reference() >> 48) as u16 && data.base == 0)
+            {
+                data.bytes
+            } else {
+                logical_bytes(&file, cluster)
+            };
+            let node = index.add(NONE, &name.to_string(), is_dir, size, modified)?;
+            parent_refs.push(name.parent_reference());
+            lookup.insert(node, file.reference());
+            if !is_dir {
+                bytes = bytes.saturating_add(size);
+                files += 1;
+            }
+        }
+        progress.update(ScanMethod::Mft, files, bytes);
+    }
+    if !lookup.has_reference(0) {
+        return Err("The NTFS root record is unavailable.".into());
+    }
+    for (reference, bytes) in extensions {
+        if let Some(node) = lookup.slot(reference)
+            && !index.is_dir(node)
+        {
+            index.sizes[node as usize] = index.sizes[node as usize].saturating_add(bytes);
+        }
+    }
+    link_parents(&mut index, &lookup, &parent_refs);
+    index.mft = Some(lookup);
+    Ok(index)
 }
 
 #[cfg(windows)]
-fn allocated_by_id(volume: &std::fs::File, reference: u64) -> Option<u64> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        FILE_COMPRESSION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FileCompressionInfo, FileIdType,
-        GetFileInformationByHandleEx, OpenFileById,
-    };
-
-    let descriptor = FILE_ID_DESCRIPTOR {
-        dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
-        Type: FileIdType,
-        Anonymous: FILE_ID_DESCRIPTOR_0 {
-            FileId: reference as i64,
-        },
-    };
-    let handle = unsafe {
-        OpenFileById(
-            HANDLE(volume.as_raw_handle()),
-            &descriptor,
-            FILE_READ_ATTRIBUTES.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )
-    }
-    .ok()?;
-    let file = unsafe { std::fs::File::from_raw_handle(handle.0) };
-    let mut info = FILE_COMPRESSION_INFO::default();
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileCompressionInfo,
-            (&mut info as *mut FILE_COMPRESSION_INFO).cast(),
-            size_of::<FILE_COMPRESSION_INFO>() as u32,
-        )
-    }
-    .ok()?;
-    u64::try_from(info.CompressedFileSize).ok()
+fn logical_bytes(file: &ntfs_reader::NtfsFile<'_>, cluster: u64) -> u64 {
+    use ntfs_reader::{ExtentLocation, NtfsAttributeType};
+    file.attributes()
+        .filter(|attr| attr.attribute_type() == Some(NtfsAttributeType::Data))
+        .filter_map(|attr| {
+            let size = attr.value_size()?;
+            if attr.is_resident() {
+                return Some(size);
+            }
+            let name = attr.name();
+            let physical = file.open_stream(name.as_deref()).ok().map(|stream| {
+                stream
+                    .extents()
+                    .iter()
+                    .filter(|extent| {
+                        matches!(
+                            extent.location,
+                            ExtentLocation::Volume { .. } | ExtentLocation::Resident
+                        )
+                    })
+                    .fold(0u64, |sum, extent| sum.saturating_add(extent.length))
+            });
+            Some(physical.unwrap_or_else(|| size.div_ceil(cluster).saturating_mul(cluster)))
+        })
+        .fold(0u64, u64::saturating_add)
 }
 
 #[cfg(any(windows, test))]
-fn build(
-    root: &Path,
-    volume: &VolumeInfo,
-    root_reference: u64,
-    mut records: Vec<Record>,
-    seen: &HashMap<u64, usize>,
-    cancel: &AtomicBool,
-) -> Result<StorageIndex, String> {
-    const RECORD_MASK: u64 = (1 << 48) - 1;
-    let mut links = vec![(None, None); records.len()];
-    let mut first_at_root = None;
-    for (position, record) in records.iter().enumerate().rev() {
-        if position % 4096 == 0 {
-            check_cancel(cancel)?;
-        }
-        if record.parent == root_reference {
-            links[position].1 = first_at_root.replace(position);
-        } else if let Some(&parent) = seen.get(&(record.parent & RECORD_MASK))
-            && records[parent].is_dir
-            && records[parent].reference == record.parent
+pub(super) fn link_parents(
+    index: &mut StorageIndex,
+    lookup: &super::arena::MftLookup,
+    parent_refs: &[u64],
+) {
+    for (node, reference) in parent_refs.iter().copied().enumerate().skip(1) {
+        if let Some(parent) = lookup.slot(reference)
+            && index.is_dir(parent)
+            && parent as usize != node
         {
-            links[position].1 = links[parent].0.replace(position);
+            index.parents[node] = parent;
         }
     }
-    let mut index = StorageIndex::new(root, volume.total_bytes, volume.identity);
-    let mut todo = Vec::new();
-    if let Some(first) = first_at_root {
-        todo.push((first, 0));
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn unix_seconds(seconds: i64) -> u32 {
+    seconds.clamp(0, i64::from(u32::MAX)) as u32
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn le16(data: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        data.get(offset..offset + 2)?.try_into().ok()?,
+    ))
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn le32(data: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        data.get(offset..offset + 4)?.try_into().ok()?,
+    ))
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn le64(data: &[u8], offset: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(
+        data.get(offset..offset + 8)?.try_into().ok()?,
+    ))
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn fixup(record: &mut [u8]) -> Option<()> {
+    if !record.starts_with(b"FILE") {
+        return None;
     }
-    // Each record has one parent. Cycles, orphans and children of skipped reparse points
-    // cannot be reached from the root.
-    while let Some((position, parent)) = todo.pop() {
-        if index.nodes.len() % 4096 == 0 {
-            check_cancel(cancel)?;
+    let usa = le16(record, 4)? as usize;
+    let sectors = (le16(record, 6)? as usize).checked_sub(1)?;
+    if sectors == 0 || record.len() % sectors != 0 || record.len() / sectors < 512 {
+        return None;
+    }
+    let marker = le16(record, usa)?;
+    let stride = record.len() / sectors;
+    for sector in 1..=sectors {
+        let tail = stride * sector - 2;
+        let replacement = le16(record, usa + sector * 2)?;
+        let current = le16(record, tail)?;
+        if current != marker && current != replacement {
+            return None;
         }
-        let record = &mut records[position];
-        let id = index.add(
-            parent,
-            std::mem::take(&mut record.name),
-            record.is_dir,
-            record.bytes,
-            FileIdentity {
-                volume: volume.identity.volume,
-                id: u128::from(record.reference),
-            },
-        );
-        let (first, next) = links[position];
-        if let Some(next) = next {
-            todo.push((next, parent));
+        record[tail..tail + 2].copy_from_slice(&replacement.to_le_bytes());
+    }
+    Some(())
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn attributes(record: &[u8]) -> Option<impl Iterator<Item = (u32, &[u8])>> {
+    let used = le32(record, 24)? as usize;
+    let start = le16(record, 20)? as usize;
+    let mut remaining = record.get(start..used)?;
+    Some(std::iter::from_fn(move || {
+        let kind = le32(remaining, 0)?;
+        if kind == u32::MAX {
+            return None;
         }
-        if let Some(first) = first {
-            todo.push((first, id));
+        let len = le32(remaining, 4)? as usize;
+        if len < 24 || len % 8 != 0 {
+            return None;
+        }
+        let (attr, next) = remaining.split_at_checked(len)?;
+        remaining = next;
+        Some((kind, attr))
+    }))
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn resident(attr: &[u8]) -> Option<&[u8]> {
+    if *attr.get(8)? != 0 {
+        return None;
+    }
+    let len = le32(attr, 16)? as usize;
+    let start = le16(attr, 20)? as usize;
+    attr.get(start..start.checked_add(len)?)
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn data_bytes(attr: &[u8]) -> Option<u64> {
+    if *attr.get(8)? == 0 {
+        return Some(resident(attr)?.len() as u64);
+    }
+    if le64(attr, 16)? != 0 {
+        return Some(0);
+    }
+    // Sparse and compressed streams include the physical byte count after initialized_size.
+    let flags = le16(attr, 12)?;
+    le64(attr, if flags & 0x80ff != 0 { 64 } else { 40 })
+}
+
+#[cfg(any(windows, test))]
+struct Allocation {
+    sequence: u16,
+    base: u64,
+    bytes: u64,
+}
+
+#[cfg(any(windows, test))]
+fn allocation(record: &mut [u8]) -> Option<Allocation> {
+    if le16(record, 22)? & 1 == 0 {
+        return None;
+    }
+    fixup(record)?;
+    let mut bytes = 0u64;
+    for (kind, attr) in attributes(record)? {
+        if kind == 0x80 {
+            bytes = bytes.saturating_add(data_bytes(attr)?);
         }
     }
-    Ok(index)
+    Some(Allocation {
+        sequence: le16(record, 16)?,
+        base: le64(record, 32)?,
+        bytes,
+    })
 }
 
 #[cfg(not(windows))]

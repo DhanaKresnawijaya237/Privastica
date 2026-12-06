@@ -184,8 +184,9 @@ pub enum SmartStatus {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
+#[repr(u8)]
 pub enum FileCategory {
     Apps,
     Media,
@@ -208,12 +209,15 @@ pub struct StorageNode {
     pub file_count: u64,
     pub category: FileCategory,
     pub children_ids: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_unix: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub enum ScanMethod {
     Mft,
+    Usn,
     Walk,
 }
 
@@ -234,6 +238,8 @@ pub enum StorageScanEvent {
         total_bytes: u64,
         duration_ms: u64,
         method: ScanMethod,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fallback_reason: Option<String>,
     },
     Error {
         message: String,
@@ -247,6 +253,64 @@ pub struct StorageSubtreeResponse {
     pub breadcrumb: Vec<StorageBreadcrumb>,
     pub nodes: Vec<StorageNode>,
     pub total_drive_bytes: u64,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub category_totals: std::collections::BTreeMap<FileCategory, u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum StorageGroupBy {
+    #[default]
+    Folders,
+    Category,
+    Extension,
+    Age,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StorageFilterPreset {
+    #[default]
+    #[serde(rename = "all")]
+    All,
+    #[serde(rename = "dev_caches")]
+    DevCaches,
+    #[serde(rename = "temp_caches")]
+    TempCaches,
+    #[serde(rename = "large_1gb")]
+    Large1Gb,
+    #[serde(rename = "stale_6mo")]
+    Stale6Mo,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BloatBucket {
+    pub total_bytes: u64,
+    pub item_count: u64,
+    pub top_nodes: Vec<StorageNode>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BloatSummary {
+    pub dev_caches: BloatBucket,
+    pub temp_caches: BloatBucket,
+    pub large_files: BloatBucket,
+    pub stale_files: BloatBucket,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageSearchHit {
+    pub node: StorageNode,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageSearchResponse {
+    pub hits: Vec<StorageSearchHit>,
+    pub truncated: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
