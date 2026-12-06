@@ -14,7 +14,7 @@ pub(crate) struct OverlayPosition {
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum Route {
+pub(crate) enum Route {
     #[default]
     Overview,
     CpuGpu,
@@ -24,14 +24,28 @@ enum Route {
     Sensors,
 }
 
+impl Route {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Overview => "overview",
+            Self::CpuGpu => "cpu-gpu",
+            Self::Memory => "memory",
+            Self::Storage => "storage",
+            Self::NetworkDisplay => "network-display",
+            Self::Sensors => "sensors",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Settings {
     pub polling_interval_ms: u64,
-    last_active_route: Route,
+    pub last_active_route: Route,
     pub minimize_to_tray_on_close: bool,
     pub launch_on_startup: bool,
-    pinned_sensor_ids: Vec<String>,
+    pub pinned_sensor_ids: Vec<String>,
+    pub always_track_fps: bool,
     pub overlay_enabled: bool,
     pub overlay_position: Option<OverlayPosition>,
     pub overlay_opacity: f64,
@@ -45,6 +59,7 @@ impl Default for Settings {
             minimize_to_tray_on_close: true,
             launch_on_startup: false,
             pinned_sensor_ids: Vec::new(),
+            always_track_fps: false,
             overlay_enabled: false,
             overlay_position: None,
             overlay_opacity: 0.9,
@@ -60,6 +75,7 @@ pub(crate) struct SettingsPatch {
     minimize_to_tray_on_close: Option<bool>,
     launch_on_startup: Option<bool>,
     pinned_sensor_ids: Option<Vec<String>>,
+    always_track_fps: Option<bool>,
     pub overlay_enabled: Option<bool>,
     overlay_opacity: Option<f64>,
 }
@@ -80,6 +96,9 @@ impl SettingsPatch {
         }
         if let Some(value) = self.pinned_sensor_ids {
             settings.pinned_sensor_ids = value;
+        }
+        if let Some(value) = self.always_track_fps {
+            settings.always_track_fps = value;
         }
         if let Some(value) = self.overlay_enabled {
             settings.overlay_enabled = value;

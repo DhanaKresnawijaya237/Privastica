@@ -6,9 +6,36 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub type LhmSnapshotStore = Arc<RwLock<LhmSnapshot>>;
+#[derive(Clone, Default)]
+pub struct LhmSnapshotStore(Arc<RwLock<(LhmSnapshot, super::SensorRanges)>>);
 
-#[derive(Clone, Debug, Default)]
+impl LhmSnapshotStore {
+    pub(super) fn with_snapshot<T>(
+        &self,
+        max_age: Duration,
+        read: impl FnOnce(&LhmSnapshot) -> T,
+    ) -> Option<T> {
+        let current = self.0.read().ok()?;
+        let snapshot = &current.0;
+        snapshot.is_connected(max_age).then(|| read(snapshot))
+    }
+
+    pub(super) fn reset_sensor_minmax(&self) {
+        if let Ok(mut current) = self.0.write() {
+            current.1.reset();
+        }
+    }
+
+    #[cfg(windows)]
+    fn update(&self, mut snapshot: LhmSnapshot) {
+        if let Ok(mut current) = self.0.write() {
+            current.1.update(&mut snapshot.sensors);
+            current.0 = snapshot;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct LhmSnapshot {
     pub captured_at: Option<Instant>,
     pub cpu_package_temp_c: Option<f64>,
@@ -19,9 +46,9 @@ pub struct LhmSnapshot {
 }
 
 impl LhmSnapshot {
-    pub fn is_connected(&self) -> bool {
+    pub fn is_connected(&self, max_age: Duration) -> bool {
         self.captured_at
-            .is_some_and(|received| received.elapsed() < Duration::from_secs(5))
+            .is_some_and(|received| received.elapsed() < max_age)
     }
 }
 
@@ -204,10 +231,13 @@ pub(crate) use process::{KillOnCloseJob, start};
 mod process {
     use super::{Duration, LhmSnapshotStore, parse_line};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use tauri::AppHandle;
-    use tauri_plugin_shell::process::CommandEvent;
-    use tokio::{sync::watch, time};
+    use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+    use tokio::{
+        sync::{Notify, mpsc, watch},
+        time,
+    };
     use windows::{
         Win32::{
             Foundation::HANDLE,
@@ -261,20 +291,107 @@ mod process {
         }
     }
 
-    pub struct LhmBridge(watch::Sender<bool>);
+    struct Sampling {
+        interval_ms: u64,
+        paused: bool,
+        tray: bool,
+    }
+
+    impl Sampling {
+        fn interval_command(&self) -> String {
+            format!("{{\"cmd\":\"interval\",\"ms\":{}}}\n", self.interval_ms)
+        }
+
+        fn pause_command(&self) -> String {
+            format!("{{\"cmd\":\"pause\",\"paused\":{}}}\n", self.paused)
+        }
+
+        fn mode_command(&self) -> String {
+            let mode = if self.tray { "tray" } else { "active" };
+            format!("{{\"cmd\":\"mode\",\"mode\":\"{mode}\"}}\n")
+        }
+    }
+
+    pub struct LhmBridge {
+        stop: watch::Sender<bool>,
+        commands: mpsc::Sender<String>,
+        sampling: Arc<Mutex<Sampling>>,
+        resync: Arc<Notify>,
+    }
 
     impl LhmBridge {
         pub fn stop(&self) {
-            let _ = self.0.send(true);
+            let _ = self.stop.send(true);
         }
+
+        pub fn set_interval(&self, interval_ms: u64) {
+            let mut sampling = self.sampling.lock().unwrap();
+            sampling.interval_ms = interval_ms;
+            self.send(sampling.interval_command());
+        }
+
+        pub fn set_paused(&self, paused: bool) {
+            let mut sampling = self.sampling.lock().unwrap();
+            sampling.paused = paused;
+            self.send(sampling.pause_command());
+        }
+
+        pub fn set_tray_mode(&self, is_tray: impl FnOnce() -> bool) {
+            let mut sampling = self.sampling.lock().unwrap();
+            let tray = is_tray();
+            if sampling.tray != tray {
+                sampling.tray = tray;
+                self.send(sampling.mode_command());
+            }
+        }
+
+        fn send(&self, command: String) {
+            if matches!(
+                self.commands.try_send(command),
+                Err(mpsc::error::TrySendError::Full(_))
+            ) {
+                self.resync.notify_one();
+            }
+        }
+    }
+
+    fn sync_sampling(
+        desired: &Mutex<Sampling>,
+        pending: &mut mpsc::Receiver<String>,
+        child: &mut CommandChild,
+    ) -> bool {
+        // Drop stale queued changes after a restart or a burst of settings updates.
+        let commands = {
+            let desired = desired.lock().unwrap();
+            while pending.try_recv().is_ok() {}
+            [
+                desired.mode_command(),
+                desired.interval_command(),
+                desired.pause_command(),
+            ]
+        };
+        commands
+            .iter()
+            .all(|command| child.write(command.as_bytes()).is_ok())
     }
 
     pub(crate) fn start(
         app: AppHandle,
         store: LhmSnapshotStore,
         job: Arc<KillOnCloseJob>,
+        interval_ms: u64,
+        tray: bool,
     ) -> LhmBridge {
         let (stop, mut stopped) = watch::channel(false);
+        let (commands, mut pending) = mpsc::channel::<String>(16);
+        let resync = Arc::new(Notify::new());
+        let overflow = resync.clone();
+        let sampling = Arc::new(Mutex::new(Sampling {
+            interval_ms,
+            paused: false,
+            tray,
+        }));
+        let desired = sampling.clone();
         tauri::async_runtime::spawn(async move {
             for delay in [0, 1, 3, 10, 10, 10] {
                 tokio::select! {
@@ -284,7 +401,7 @@ mod process {
                 }
 
                 let (mut events, mut child) = match crate::telemetry::sidecar(&app, "lhm-bridge")
-                    .and_then(|command| command.args(["--interval", "1000"]).spawn())
+                    .and_then(|command| command.env("DOTNET_GCHeapHardLimit", "0x2400000").spawn())
                 {
                     Ok(process) => process,
                     Err(error) => {
@@ -299,6 +416,11 @@ mod process {
                     continue;
                 }
 
+                if !sync_sampling(&desired, &mut pending, &mut child) {
+                    let _ = child.kill();
+                    continue;
+                }
+
                 loop {
                     let event = tokio::select! {
                         biased;
@@ -306,14 +428,27 @@ mod process {
                             let _ = child.write(b"{\"cmd\":\"shutdown\"}\n");
                             return;
                         }
+                        _ = overflow.notified() => {
+                            if !sync_sampling(&desired, &mut pending, &mut child) {
+                                let _ = child.kill();
+                                break;
+                            }
+                            continue;
+                        }
+                        Some(command) = pending.recv() => {
+                            if let Err(error) = child.write(command.as_bytes()) {
+                                eprintln!("Could not write to the hardware sidecar: {error}");
+                                let _ = child.kill();
+                                break;
+                            }
+                            continue;
+                        }
                         event = events.recv() => event,
                     };
                     match event {
                         Some(CommandEvent::Stdout(bytes)) => {
-                            if let Some(snapshot) = parse_line(&bytes)
-                                && let Ok(mut current) = store.write()
-                            {
-                                *current = snapshot;
+                            if let Some(snapshot) = parse_line(&bytes) {
+                                store.update(snapshot);
                             }
                         }
                         Some(CommandEvent::Stderr(bytes)) => {
@@ -340,6 +475,11 @@ mod process {
                 }
             }
         });
-        LhmBridge(stop)
+        LhmBridge {
+            stop,
+            commands,
+            sampling,
+            resync,
+        }
     }
 }

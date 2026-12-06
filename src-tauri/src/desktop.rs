@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindowBuilder, Window,
-    WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
+    WebviewWindowBuilder, Window, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -78,7 +78,56 @@ fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
+        sync_main_visibility(&window);
         let _ = window.set_focus();
+    }
+}
+
+fn sync_main_visibility(window: &WebviewWindow) {
+    if let (Ok(visible), Ok(minimized)) = (window.is_visible(), window.is_minimized()) {
+        set_main_visibility(window, visible && !minimized);
+    }
+}
+
+fn set_main_visibility(window: &WebviewWindow, visible: bool) {
+    let telemetry = &window.state::<AppState>().telemetry;
+    if !telemetry.set_main_visible(visible) {
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+        };
+        use windows::Win32::System::{
+            ProcessStatus::EmptyWorkingSet, Threading::GetCurrentProcess,
+        };
+        use windows_core::Interface;
+
+        let _ = window.with_webview(move |webview| unsafe {
+            let controller = webview.controller();
+            if !visible {
+                let _ = controller.SetIsVisible(false);
+            }
+            if let Ok(core) = controller
+                .CoreWebView2()
+                .and_then(|core| core.cast::<ICoreWebView2_19>())
+            {
+                let level = if visible {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                };
+                let _ = core.SetMemoryUsageTargetLevel(level);
+            }
+            if visible {
+                let _ = controller.SetIsVisible(true);
+            } else {
+                let _ = EmptyWorkingSet(GetCurrentProcess());
+            }
+        });
     }
 }
 
@@ -91,9 +140,18 @@ pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
         ("main", WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             if state.settings.get().minimize_to_tray_on_close {
-                let _ = window.hide();
+                if window.hide().is_ok()
+                    && let Some(webview) = app.get_webview_window("main")
+                {
+                    set_main_visibility(&webview, false);
+                }
             } else {
                 app.exit(0);
+            }
+        }
+        ("main", WindowEvent::Resized(_) | WindowEvent::Focused(_)) => {
+            if let Some(webview) = app.get_webview_window("main") {
+                sync_main_visibility(&webview);
             }
         }
         (OVERLAY, WindowEvent::CloseRequested { api, .. }) => {
@@ -151,20 +209,15 @@ pub(crate) async fn apply_settings(
     let settings = match settings {
         Ok(settings) => settings,
         Err(error) => {
-            if opening && let Some(window) = app.get_webview_window(OVERLAY) {
-                let _ = window.destroy();
+            if opening {
+                let _ = destroy_overlay(app).await;
             }
             return Err(error);
         }
     };
-    if previous.polling_interval_ms != settings.polling_interval_ms {
-        state.telemetry.set_interval(settings.polling_interval_ms);
-    }
-    if !settings.overlay_enabled
-        && let Some(window) = app.get_webview_window(OVERLAY)
-    {
-        window.hide().map_err(|error| error.to_string())?;
-        window.destroy().map_err(|error| error.to_string())?;
+    state.telemetry.update_settings(&previous, &settings);
+    if !settings.overlay_enabled {
+        destroy_overlay(app).await?;
     }
     if previous.overlay_enabled != settings.overlay_enabled {
         let _ = app.emit_to("main", "overlay-visibility", settings.overlay_enabled);
@@ -173,6 +226,17 @@ pub(crate) async fn apply_settings(
         let _ = app.emit_to(OVERLAY, "overlay-opacity", settings.overlay_opacity);
     }
     Ok(settings)
+}
+
+async fn destroy_overlay(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(OVERLAY) {
+        let state = app.state::<AppState>();
+        window.destroy().map_err(|error| error.to_string())?;
+        while app.get_webview_window(OVERLAY).is_some() {
+            state.overlay_destroyed.notified().await;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn restore_overlay(app: &AppHandle) {
@@ -199,8 +263,17 @@ fn show_overlay(app: &AppHandle, saved: Option<OverlayPosition>) -> Result<(), S
         .iter()
         .find(|window| window.label == OVERLAY)
         .ok_or("The Mini-Overlay window configuration is missing.")?;
-    let window = WebviewWindowBuilder::from_config(app, config)
-        .and_then(|builder| builder.build())
+    let builder = WebviewWindowBuilder::from_config(app, config)
+        .map_err(|error| format!("Could not configure the Mini-Overlay: {error}"))?;
+    #[cfg(windows)]
+    let builder = builder.data_directory(
+        app.path()
+            .app_local_data_dir()
+            .map_err(|error| error.to_string())?
+            .join("OverlayWebView2"),
+    );
+    let window = builder
+        .build()
         .map_err(|error| format!("Could not create the Mini-Overlay: {error}"))?;
     let position_and_show = (|| -> tauri::Result<()> {
         let monitors = window.available_monitors()?;
@@ -249,6 +322,7 @@ fn show_overlay(app: &AppHandle, saved: Option<OverlayPosition>) -> Result<(), S
         let _ = window.destroy();
         return Err(format!("Could not show the Mini-Overlay: {error}"));
     }
+    app.state::<AppState>().telemetry.set_overlay_visible(true);
     Ok(())
 }
 
@@ -298,12 +372,6 @@ struct OverlayTelemetry {
 }
 
 pub(crate) fn publish_overlay(app: &AppHandle, frame: &TelemetryFrame) {
-    let Some(overlay) = app.get_webview_window(OVERLAY) else {
-        return;
-    };
-    if !overlay.is_visible().unwrap_or(false) {
-        return;
-    }
     let gpu = active_gpu(frame);
     let (rx, tx) = frame.network.iter().filter(|adapter| adapter.is_up).fold(
         (0.0, 0.0),

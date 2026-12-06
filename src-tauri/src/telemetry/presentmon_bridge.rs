@@ -64,68 +64,172 @@ impl Drop for PresentMonCapture {
 }
 
 #[cfg(windows)]
+const CHECK_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(windows)]
+const SESSION_NAME: &str = "Privastica-PresentMon";
+
+#[cfg(windows)]
 pub(crate) fn start(
-    app: &tauri::AppHandle,
+    app: tauri::AppHandle,
     store: PresentMonSnapshotStore,
-    job: &KillOnCloseJob,
+    job: Arc<KillOnCloseJob>,
+    telemetry: super::Telemetry,
 ) -> Option<PresentMonCapture> {
     if !can_capture_etw() {
         return None;
     }
 
-    let command = super::sidecar(app, "PresentMon").ok()?.args([
-        "--output_stdout",
-        "--no_console_stats",
-        "--v2_metrics",
-        "--qpc_time_ms",
-        // A killed CLI can leave its ETW session running. Reuse only our own name.
-        "--session_name",
-        "Privastica-PresentMon",
-        "--stop_existing_session",
-    ]);
-    let (mut events, child) = command.spawn().ok()?;
-    if job.assign_process(child.pid()).is_err() {
-        let _ = child.kill();
-        return None;
-    }
-
     let _ = store.write().map(|mut snapshot| snapshot.available = true);
-    let session = CaptureSession {
-        store,
-        child: Some(child),
-    };
-    let task = tauri::async_runtime::spawn(async move {
-        let session = session;
-        let mut parser = PresentMonCsv::default();
-        let mut tracker = ForegroundFrames::default();
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let own_pid = std::process::id();
-
+    Some(PresentMonCapture(tauri::async_runtime::spawn(async move {
+        use super::os_metrics::ForegroundGpu;
+        let mut gpu = None;
+        let mut idle_trigger = None;
         loop {
+            let changed = telemetry.shared.fps_changed.notified();
+            let Some(always) = telemetry.fps_demand() else {
+                gpu = None;
+                idle_trigger = None;
+                changed.await;
+                continue;
+            };
             tokio::select! {
                 biased;
-                _ = tick.tick() => {
-                    let now = Instant::now();
-                    tracker.set_foreground(foreground_pid().filter(|pid| *pid != own_pid), now);
-                    let fps = tracker.metrics(now);
-                    if let Ok(mut snapshot) = session.store.write() {
-                        snapshot.fps = fps;
-                    }
-                }
-                event = events.recv() => match event {
-                    Some(CommandEvent::Stdout(line)) => {
-                        if let Some(row) = parser.frame(&line) {
-                            tracker.push(row, Instant::now());
-                        }
-                    }
-                    Some(CommandEvent::Terminated(_) | CommandEvent::Error(_)) | None => break,
-                    _ => {}
+                _ = changed => continue,
+                _ = tokio::time::sleep(CHECK_INTERVAL) => {}
+            }
+            let foreground = foreground_window();
+            let pid = foreground.map(|(_, pid)| pid);
+            let busy = telemetry.gpu_is_busy();
+            let app_rendering = foreground.is_some_and(|(window, pid)| {
+                fullscreen(window)
+                    || gpu
+                        .get_or_insert_with(ForegroundGpu::new)
+                        .as_mut()
+                        .is_some_and(|gpu| gpu.is_rendering(pid))
+            });
+            if !always && !busy && !app_rendering {
+                idle_trigger = None;
+                continue;
+            }
+            let trigger = (pid, busy, app_rendering);
+            if !always && idle_trigger == Some(trigger) {
+                continue;
+            }
+            gpu = None;
+
+            match capture(&app, &store, &job, &telemetry).await {
+                CaptureEnd::Idle => idle_trigger = Some(trigger),
+                CaptureEnd::Inactive => idle_trigger = None,
+                CaptureEnd::Failed => {
+                    // Back off on a missing sidecar or unusable ETW session.
+                    tokio::time::sleep(Duration::from_secs(10)).await;
                 }
             }
         }
+    })))
+}
+
+#[cfg(windows)]
+enum CaptureEnd {
+    Idle,
+    Inactive,
+    Failed,
+}
+
+#[cfg(windows)]
+async fn capture(
+    app: &tauri::AppHandle,
+    store: &PresentMonSnapshotStore,
+    job: &KillOnCloseJob,
+    telemetry: &super::Telemetry,
+) -> CaptureEnd {
+    if telemetry.fps_demand().is_none() {
+        return CaptureEnd::Inactive;
+    }
+    let result = super::sidecar(app, "PresentMon").and_then(|command| {
+        command
+            .args([
+                "--output_stdout",
+                "--no_console_stats",
+                "--v2_metrics",
+                "--qpc_time_ms",
+                "--session_name",
+                SESSION_NAME,
+                "--stop_existing_session",
+            ])
+            .spawn()
     });
-    Some(PresentMonCapture(task))
+    let (mut events, child) = match result {
+        Ok(process) => process,
+        Err(error) => {
+            eprintln!("Could not start PresentMon: {error}");
+            return CaptureEnd::Failed;
+        }
+    };
+    if let Err(error) = job.assign_process(child.pid()) {
+        let _ = child.kill();
+        stop_etw_session();
+        eprintln!("Could not attach PresentMon to its job: {error}");
+        return CaptureEnd::Failed;
+    }
+
+    let _session = CaptureSession {
+        store: store.clone(),
+        child: Some(child),
+    };
+    let mut parser = PresentMonCsv::default();
+    let mut tracker = ForegroundFrames::default();
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let own_pid = std::process::id();
+    let mut last_3d_frame = tokio::time::Instant::now();
+    let idle_at = tokio::time::sleep_until(last_3d_frame + IDLE_TIMEOUT);
+    let changed = telemetry.shared.fps_changed.notified();
+    tokio::pin!(idle_at, changed);
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut changed => {
+                if telemetry.fps_demand().is_none() {
+                    return CaptureEnd::Inactive;
+                }
+                changed.set(telemetry.shared.fps_changed.notified());
+            }
+            _ = &mut idle_at => {
+                let deadline = last_3d_frame + IDLE_TIMEOUT;
+                if tokio::time::Instant::now() >= deadline {
+                    return CaptureEnd::Idle;
+                }
+                idle_at.as_mut().reset(deadline);
+            }
+            _ = tick.tick() => {
+                let now = Instant::now();
+                tracker.set_foreground(foreground_pid().filter(|pid| *pid != own_pid), now);
+                if let Ok(mut snapshot) = store.write() {
+                    snapshot.fps = tracker.metrics(now);
+                }
+            }
+            event = events.recv() => match event {
+                Some(CommandEvent::Stdout(line)) => {
+                    if let Some(row) = parser.frame(&line) {
+                        if row.pid != own_pid && !is_shell(row.application) && row.is_3d {
+                            last_3d_frame = tokio::time::Instant::now();
+                        }
+                        tracker.push(row, Instant::now());
+                    }
+                }
+                Some(CommandEvent::Stderr(line)) => {
+                    eprintln!("PresentMon: {}", String::from_utf8_lossy(&line).trim_end());
+                }
+                Some(CommandEvent::Terminated(_) | CommandEvent::Error(_)) | None => {
+                    return CaptureEnd::Failed;
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -140,31 +244,189 @@ impl Drop for CaptureSession {
         if let Some(child) = self.child.take() {
             let _ = child.kill();
         }
+        stop_etw_session();
         if let Ok(mut snapshot) = self.store.write() {
-            *snapshot = PresentMonSnapshot::default();
+            snapshot.fps = empty_metrics();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn stop_etw_session() {
+    use windows::{Win32::System::Diagnostics::Etw::*, core::w};
+
+    #[repr(C)]
+    struct SessionProperties {
+        properties: EVENT_TRACE_PROPERTIES,
+        session_name: [u16; 1024],
+    }
+    let mut buffer = SessionProperties {
+        properties: EVENT_TRACE_PROPERTIES::default(),
+        session_name: [0; 1024],
+    };
+    buffer.properties.Wnode.BufferSize = size_of::<SessionProperties>() as u32;
+    buffer.properties.LoggerNameOffset =
+        std::mem::offset_of!(SessionProperties, session_name) as u32;
+    // A killed PresentMon process can leave the named ETW session and buffers alive.
+    unsafe {
+        let result = ControlTraceW(
+            CONTROLTRACE_HANDLE::default(),
+            w!("Privastica-PresentMon"),
+            &mut buffer.properties,
+            EVENT_TRACE_CONTROL_STOP,
+        );
+        use windows::Win32::Foundation::{ERROR_SUCCESS, ERROR_WMI_INSTANCE_NOT_FOUND};
+        if !matches!(result, ERROR_SUCCESS | ERROR_WMI_INSTANCE_NOT_FOUND) {
+            eprintln!("Could not stop the PresentMon ETW session: {}", result.0);
         }
     }
 }
 
 #[cfg(windows)]
 fn foreground_pid() -> Option<u32> {
-    // Neither call retains the window handle or the output pointer.
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_invalid() {
-            return None;
-        }
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        (pid != 0).then_some(pid)
+    let window = unsafe { GetForegroundWindow() };
+    window_pid(window)
+}
+
+#[cfg(windows)]
+fn window_pid(window: windows::Win32::Foundation::HWND) -> Option<u32> {
+    if window.is_invalid() {
+        return None;
     }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+#[cfg(windows)]
+fn foreground_window() -> Option<(windows::Win32::Foundation::HWND, u32)> {
+    use windows::{
+        Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{
+                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
+            UI::WindowsAndMessaging::{GetDesktopWindow, GetShellWindow},
+        },
+        core::PWSTR,
+    };
+    let window = unsafe { GetForegroundWindow() };
+    if window == unsafe { GetDesktopWindow() } || window == unsafe { GetShellWindow() } {
+        return None;
+    }
+    let pid = window_pid(window)?;
+    if pid == std::process::id() {
+        return None;
+    }
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+    }
+    let name = path[..len as usize]
+        .rsplit(|unit| *unit == u16::from(b'\\'))
+        .next()?;
+    let name = String::from_utf16_lossy(name);
+    (!is_shell(name.as_bytes())).then_some((window, pid))
+}
+
+#[cfg(windows)]
+fn fullscreen(window: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow},
+        UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW, GetWindowRect, WS_CAPTION},
+    };
+    let mut rect = RECT::default();
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let style = GetWindowLongW(window, GWL_STYLE) as u32;
+        if style & WS_CAPTION.0 == WS_CAPTION.0
+            || GetWindowRect(window, &mut rect).is_err()
+            || !GetMonitorInfoW(
+                MonitorFromWindow(window, MONITOR_DEFAULTTONULL),
+                &mut monitor,
+            )
+            .as_bool()
+        {
+            return false;
+        }
+    }
+    let full = monitor.rcMonitor;
+    rect.left <= full.left
+        && rect.top <= full.top
+        && rect.right >= full.right
+        && rect.bottom >= full.bottom
+}
+
+fn is_shell(application: &[u8]) -> bool {
+    [
+        b"explorer.exe".as_slice(),
+        b"dwm.exe",
+        b"shellexperiencehost.exe",
+        b"startmenuexperiencehost.exe",
+        b"searchhost.exe",
+        b"searchapp.exe",
+        b"lockapp.exe",
+        b"taskmgr.exe",
+        b"msedgewebview2.exe",
+    ]
+    .iter()
+    .any(|name| application.eq_ignore_ascii_case(name))
 }
 
 #[derive(Default)]
 struct PresentMonCsv {
-    columns: HashMap<Vec<u8>, usize>,
-    width: usize,
-    record: csv::ByteRecord,
+    columns: Vec<Option<Column>>,
+}
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum Column {
+    Pid,
+    Application,
+    QpcTime,
+    CpuStartMs,
+    TimeMs,
+    CpuStartSec,
+    SwapChain,
+    GpuBusy,
+    LegacyGpuBusy,
+    DisplayedTime,
+    Runtime,
+}
+
+impl Column {
+    const COUNT: usize = Self::Runtime as usize + 1;
+
+    fn from_header(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"ProcessID" => Self::Pid,
+            b"Application" => Self::Application,
+            b"CPUStartQPCTime" => Self::QpcTime,
+            b"CPUStartTimeInMs" => Self::CpuStartMs,
+            b"TimeInMs" => Self::TimeMs,
+            b"CPUStartTime" => Self::CpuStartSec,
+            b"SwapChainAddress" => Self::SwapChain,
+            b"GPUBusy" => Self::GpuBusy,
+            b"MsGPUBusy" => Self::LegacyGpuBusy,
+            b"DisplayedTime" => Self::DisplayedTime,
+            b"PresentRuntime" | b"Runtime" => Self::Runtime,
+            _ => return None,
+        })
+    }
 }
 
 struct FrameRow<'a> {
@@ -174,64 +436,108 @@ struct FrameRow<'a> {
     gpu_busy_ms: Option<f64>,
     displayed: bool,
     swap_chain: u64,
+    #[cfg(windows)]
+    is_3d: bool,
 }
 
 impl PresentMonCsv {
-    fn frame(&mut self, line: &[u8]) -> Option<FrameRow<'_>> {
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .buffer_capacity(line.len().max(1))
-            .trim(csv::Trim::All)
-            .from_reader(line);
-        if !reader.read_byte_record(&mut self.record).ok()? {
+    fn frame<'a>(&mut self, line: &'a [u8]) -> Option<FrameRow<'a>> {
+        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+        let fields = self.row_fields(line);
+        let field = |column: Column| fields?[column as usize];
+        let pid = field(Column::Pid).and_then(|raw| std::str::from_utf8(raw).ok()?.parse().ok());
+        let Some(pid) = pid else {
+            if line
+                .windows(b"ProcessID".len())
+                .any(|bytes| bytes == b"ProcessID")
+                && line
+                    .windows(b"Application".len())
+                    .any(|bytes| bytes == b"Application")
+            {
+                let mut columns = Vec::new();
+                let mut rest = Some(line);
+                while let Some(input) = rest {
+                    let (field, next) = split_csv_field(input)?;
+                    columns.push(Column::from_header(field));
+                    rest = next;
+                }
+                if columns
+                    .iter()
+                    .any(|column| matches!(column, Some(Column::Pid)))
+                    && columns
+                        .iter()
+                        .any(|column| matches!(column, Some(Column::Application)))
+                {
+                    self.columns = columns;
+                }
+            }
             return None;
-        }
-
-        if self.record.iter().any(|field| field == b"ProcessID")
-            && self.record.iter().any(|field| field == b"Application")
-        {
-            // Map every column, including optional CPU/GPU time and frame type metadata.
-            self.columns = self
-                .record
-                .iter()
-                .enumerate()
-                .map(|(index, field)| (field.to_vec(), index))
-                .collect();
-            self.width = self.record.len();
-            return None;
-        }
-        if self.record.len() != self.width {
-            return None;
-        }
-
-        let field = |name: &[u8]| self.record.get(*self.columns.get(name)?);
-        let number = |value: Option<&[u8]>| {
-            let value: f64 = std::str::from_utf8(value?).ok()?.parse().ok()?;
+        };
+        let number = |raw: Option<&[u8]>| {
+            let value: f64 = std::str::from_utf8(raw?).ok()?.parse().ok()?;
             (value.is_finite() && value >= 0.0).then_some(value)
         };
-        let application = field(b"Application")?;
-        let pid = std::str::from_utf8(field(b"ProcessID")?)
-            .ok()?
-            .parse()
-            .ok()?;
-        let start_ms = number(field(b"CPUStartQPCTime"))
-            .or_else(|| number(field(b"CPUStartTimeInMs")))
-            .or_else(|| number(field(b"TimeInMs")))
+        let start_ms = number(field(Column::QpcTime))
+            .or_else(|| number(field(Column::CpuStartMs)))
+            .or_else(|| number(field(Column::TimeMs)))
             // Without --qpc_time_ms, PresentMon 2.6's CPUStartTime is in seconds.
-            .or_else(|| number(field(b"CPUStartTime")).map(|seconds| seconds * 1000.0))?;
-        let swap_chain = field(b"SwapChainAddress")
+            .or_else(|| number(field(Column::CpuStartSec)).map(|seconds| seconds * 1000.0))?;
+        let swap_chain = field(Column::SwapChain)
             .and_then(|value| value.strip_prefix(b"0x"))
             .and_then(|value| u64::from_str_radix(std::str::from_utf8(value).ok()?, 16).ok())
             .unwrap_or(0);
+        let gpu_busy_ms = number(field(Column::GpuBusy).or_else(|| field(Column::LegacyGpuBusy)));
         Some(FrameRow {
             pid,
-            application,
+            application: field(Column::Application)?,
             start_ms,
-            gpu_busy_ms: number(field(b"GPUBusy").or_else(|| field(b"MsGPUBusy"))),
-            displayed: number(field(b"DisplayedTime")).is_some_and(|value| value > 0.0),
+            gpu_busy_ms,
+            displayed: number(field(Column::DisplayedTime)).is_some_and(|value| value > 0.0),
             swap_chain,
+            #[cfg(windows)]
+            is_3d: matches!(field(Column::Runtime), Some(b"DXGI" | b"D3D9"))
+                || gpu_busy_ms.is_some_and(|busy| busy > 0.0),
         })
     }
+
+    fn row_fields<'a>(&self, line: &'a [u8]) -> Option<[Option<&'a [u8]>; Column::COUNT]> {
+        let mut rest = Some(line);
+        let mut fields = [None; Column::COUNT];
+        for column in &self.columns {
+            let (field, next) = split_csv_field(rest?)?;
+            if let Some(column) = column {
+                fields[*column as usize] = Some(field);
+            }
+            rest = next;
+        }
+        rest.is_none().then_some(fields)
+    }
+}
+
+fn split_csv_field(input: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    let input = input.trim_ascii_start();
+    if let Some(quoted) = input.strip_prefix(b"\"") {
+        let mut start = 0;
+        while let Some(offset) = quoted[start..].iter().position(|&byte| byte == b'"') {
+            let end = start + offset;
+            let after = &quoted[end + 1..];
+            if after.starts_with(b"\"") {
+                start = end + 2;
+                continue;
+            }
+            let after = after.trim_ascii_start();
+            return if after.is_empty() {
+                Some((quoted[..end].trim_ascii(), None))
+            } else {
+                Some((quoted[..end].trim_ascii(), Some(after.strip_prefix(b",")?)))
+            };
+        }
+        return None;
+    }
+    Some(match input.iter().position(|&byte| byte == b',') {
+        Some(end) => (input[..end].trim_ascii_end(), Some(&input[end + 1..])),
+        None => (input.trim_ascii_end(), None),
+    })
 }
 
 struct FrameSample {
@@ -299,25 +605,22 @@ struct ProcessFrames {
     application: String,
     shell: bool,
     chains: HashMap<u64, SwapChainFrames>,
+    deltas: Vec<f64>,
 }
 
 impl ProcessFrames {
     fn new(pid: u32, application: &[u8]) -> Self {
-        let application = String::from_utf8_lossy(application).into_owned();
-        let shell = [
-            "explorer.exe",
-            "dwm.exe",
-            "shellexperiencehost.exe",
-            "startmenuexperiencehost.exe",
-            "searchhost.exe",
-        ]
-        .iter()
-        .any(|name| application.eq_ignore_ascii_case(name));
+        let shell = is_shell(application);
+        let mut application = String::from_utf8_lossy(application).into_owned();
+        if application.contains("\"\"") {
+            application = application.replace("\"\"", "\"");
+        }
         Self {
             pid,
             application,
             shell,
             chains: HashMap::new(),
+            deltas: Vec::new(),
         }
     }
 
@@ -347,10 +650,12 @@ impl ProcessFrames {
                 )
             })?;
 
-        let mut deltas: Vec<_> = samples.iter().map(|sample| sample.delta_ms).collect();
+        let deltas = &mut self.deltas;
+        deltas.clear();
+        deltas.extend(samples.iter().map(|sample| sample.delta_ms));
         let avg_frame_time_ms = deltas.iter().sum::<f64>() / deltas.len() as f64;
-        deltas.sort_unstable_by(|a, b| b.total_cmp(a));
         let tail_len = deltas.len().div_ceil(100);
+        deltas.select_nth_unstable_by(tail_len - 1, |a, b| b.total_cmp(a));
         let slowest_frame_time_ms = deltas[..tail_len].iter().sum::<f64>() / tail_len as f64;
         let (gpu_total, gpu_count) = samples
             .iter()

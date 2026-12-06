@@ -1,13 +1,18 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security.Principal;
-using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using DiskInfoToolkit.Enums.Interop;
 using LibreHardwareMonitor.Hardware;
 using LibreHardwareMonitor.Hardware.Storage;
 
 internal static class Program
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private enum Mode { Active, Tray }
+
+    private readonly record struct SamplingCommand(int? Interval = null, bool? Paused = null, Mode? Mode = null);
 
     private static async Task<int> Main(string[] args)
     {
@@ -19,61 +24,84 @@ internal static class Program
             return 2;
         }
 
-        using var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        using var output = Console.OpenStandardOutput();
         Console.SetOut(Console.Error);
-        using var timer = new PeriodicTimer(Timeout.InfiniteTimeSpan);
         using var shutdown = new CancellationTokenSource();
-        var intervalLock = new object();
-        var sampling = false;
-        void SetInterval(int milliseconds)
-        {
-            lock (intervalLock)
-            {
-                interval = milliseconds;
-                if (sampling)
-                {
-                    timer.Period = TimeSpan.FromMilliseconds(interval);
-                }
-            }
-        }
+        var commands = Channel.CreateUnbounded<SamplingCommand>(new() { SingleReader = true, SingleWriter = true });
 
         // A dedicated reader notices a closed pipe even while a hardware call is in progress.
-        _ = Task.Factory.StartNew(() => ReadCommands(SetInterval, shutdown), CancellationToken.None,
+        _ = Task.Factory.StartNew(() => ReadCommands(commands.Writer, shutdown), CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
         using var identity = WindowsIdentity.GetCurrent();
         var isAdmin = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         var pawnIoInstalled = LibreHardwareMonitor.PawnIo.PawnIo.IsInstalled;
-        var computer = new Computer
-        {
-            IsCpuEnabled = true,
-            IsGpuEnabled = true,
-            IsMemoryEnabled = true,
-            IsMotherboardEnabled = true,
-            IsControllerEnabled = true,
-            IsStorageEnabled = true,
-        };
+        var computer = new Computer { IsCpuEnabled = true, IsGpuEnabled = true };
 
         try
         {
             computer.Open();
-            lock (intervalLock)
+            var visitor = new UpdateVisitor();
+            var buffer = new ArrayBufferWriter<byte>(32 * 1024);
+            using var json = new Utf8JsonWriter(buffer);
+            var mode = Mode.Active;
+            var paused = false;
+            var fullHardwareOpen = false;
+
+            var lastSample = Stopwatch.GetTimestamp();
+            var commandPending = commands.Reader.WaitToReadAsync(shutdown.Token).AsTask();
+            while (!shutdown.IsCancellationRequested)
             {
-                sampling = true;
-                timer.Period = TimeSpan.FromMilliseconds(interval);
-            }
-            while (await timer.WaitForNextTickAsync(shutdown.Token))
-            {
-                var visitor = new UpdateVisitor();
-                computer.Accept(visitor);
-                var frame = new
+                var previousMode = mode;
+                var wasPaused = paused;
+                while (commands.Reader.TryRead(out var command))
                 {
-                    timestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    sensors = visitor.Sensors,
-                    smartDrives = visitor.SmartDrives,
-                    status = new { ok = true, isAdmin, pawnIoInstalled, sensorCount = visitor.Sensors.Count },
-                };
-                output.WriteLine(JsonSerializer.Serialize(frame, JsonOptions));
+                    interval = command.Interval ?? interval;
+                    paused = command.Paused ?? paused;
+                    mode = command.Mode ?? mode;
+                }
+                if (commandPending.IsCompleted)
+                {
+                    commandPending = commands.Reader.WaitToReadAsync(shutdown.Token).AsTask();
+                }
+                if (paused)
+                {
+                    await commandPending;
+                    continue;
+                }
+
+                var tray = mode == Mode.Tray;
+                var period = TimeSpan.FromMilliseconds(tray ? 3000 : interval);
+                var remaining = period - Stopwatch.GetElapsedTime(lastSample);
+                // Publish promptly when an active consumer appears or polling resumes.
+                if (remaining > TimeSpan.Zero && !wasPaused && (tray || previousMode == mode))
+                {
+                    using var delay = new CancellationTokenSource();
+                    if (await Task.WhenAny(commandPending, Task.Delay(remaining, delay.Token)) == commandPending)
+                    {
+                        delay.Cancel();
+                        continue;
+                    }
+                }
+                shutdown.Token.ThrowIfCancellationRequested();
+                lastSample = Stopwatch.GetTimestamp();
+
+                if (!tray && !fullHardwareOpen)
+                {
+                    computer.IsMemoryEnabled = true;
+                    computer.IsMotherboardEnabled = true;
+                    computer.IsControllerEnabled = true;
+                    computer.IsStorageEnabled = true;
+                    fullHardwareOpen = true;
+                }
+                visitor.Sample(computer, tray);
+                WriteFrame(json, visitor, tray, isAdmin, pawnIoInstalled);
+                json.Flush();
+                output.Write(buffer.WrittenSpan);
+                output.WriteByte((byte)'\n');
+                output.Flush();
+                buffer.ResetWrittenCount();
+                json.Reset(buffer);
             }
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
@@ -93,7 +121,41 @@ internal static class Program
         return 0;
     }
 
-    private static void ReadCommands(Action<int> setInterval, CancellationTokenSource shutdown)
+    private static void WriteFrame(Utf8JsonWriter json, UpdateVisitor visitor, bool tray, bool isAdmin, bool pawnIoInstalled)
+    {
+        json.WriteStartObject();
+        json.WriteNumber("timestampMs"u8, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        json.WriteStartArray("sensors"u8);
+        foreach (var sensor in visitor.Sensors)
+        {
+            sensor.Write(json);
+        }
+        if (!tray)
+        {
+            foreach (var sensor in visitor.StorageSensors)
+            {
+                sensor.Write(json);
+            }
+        }
+        json.WriteEndArray();
+
+        json.WriteStartArray("smartDrives"u8);
+        foreach (var drive in visitor.SmartDrives)
+        {
+            drive.Write(json);
+        }
+        json.WriteEndArray();
+
+        json.WriteStartObject("status"u8);
+        json.WriteBoolean("ok"u8, true);
+        json.WriteBoolean("isAdmin"u8, isAdmin);
+        json.WriteBoolean("pawnIoInstalled"u8, pawnIoInstalled);
+        json.WriteNumber("sensorCount"u8, visitor.Sensors.Count + (tray ? 0 : visitor.StorageSensors.Count));
+        json.WriteEndObject();
+        json.WriteEndObject();
+    }
+
+    private static void ReadCommands(ChannelWriter<SamplingCommand> commands, CancellationTokenSource shutdown)
     {
         try
         {
@@ -109,16 +171,28 @@ internal static class Program
                         continue;
                     }
 
-                    if (name.ValueEquals("shutdown"))
+                    if (name.ValueEquals("shutdown"u8))
                     {
                         shutdown.Cancel();
                         return;
                     }
-
-                    if (name.ValueEquals("interval") && root.TryGetProperty("ms", out var ms) &&
+                    if (name.ValueEquals("interval"u8) && root.TryGetProperty("ms", out var ms) &&
                         ms.ValueKind == JsonValueKind.Number && ms.TryGetInt32(out var interval) && interval > 0)
                     {
-                        setInterval(interval);
+                        commands.TryWrite(new(Interval: interval));
+                    }
+                    if (name.ValueEquals("pause"u8) && root.TryGetProperty("paused", out var paused) &&
+                        paused.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        commands.TryWrite(new(Paused: paused.GetBoolean()));
+                    }
+                    if (name.ValueEquals("mode"u8) && root.TryGetProperty("mode", out var mode) &&
+                        mode.ValueKind == JsonValueKind.String)
+                    {
+                        if (mode.ValueEquals("tray"u8))
+                            commands.TryWrite(new(Mode: Mode.Tray));
+                        else if (mode.ValueEquals("active"u8))
+                            commands.TryWrite(new(Mode: Mode.Active));
                     }
                 }
                 catch (JsonException)
@@ -136,44 +210,131 @@ internal static class Program
     }
 }
 
-internal sealed record SensorReading(string Id, string HardwareId, string HardwareGroup, string HardwareName,
-    string SensorType, string Name, float Value, float Min, float Max, string Unit);
+internal sealed record SensorMetadata(JsonEncodedText Id, JsonEncodedText HardwareId, JsonEncodedText HardwareGroup,
+    JsonEncodedText HardwareName, JsonEncodedText SensorType, JsonEncodedText Name, JsonEncodedText Unit);
 
-internal sealed record SmartDrive(string Name, string? DeviceId, int? TemperatureC, int? HealthPct, string Status);
+internal readonly record struct SensorReading(SensorMetadata Metadata, float Value, float Min, float Max)
+{
+    public void Write(Utf8JsonWriter json)
+    {
+        json.WriteStartObject();
+        json.WriteString(JsonFields.Id, Metadata.Id);
+        json.WriteString(JsonFields.HardwareId, Metadata.HardwareId);
+        json.WriteString(JsonFields.HardwareGroup, Metadata.HardwareGroup);
+        json.WriteString(JsonFields.HardwareName, Metadata.HardwareName);
+        json.WriteString(JsonFields.SensorType, Metadata.SensorType);
+        json.WriteString(JsonFields.Name, Metadata.Name);
+        json.WriteNumber("value"u8, Value);
+        json.WriteNumber("min"u8, Min);
+        json.WriteNumber("max"u8, Max);
+        json.WriteString(JsonFields.Unit, Metadata.Unit);
+        json.WriteEndObject();
+    }
+
+    private static class JsonFields
+    {
+        public static readonly JsonEncodedText Id = JsonEncodedText.Encode("id");
+        public static readonly JsonEncodedText HardwareId = JsonEncodedText.Encode("hardwareId");
+        public static readonly JsonEncodedText HardwareGroup = JsonEncodedText.Encode("hardwareGroup");
+        public static readonly JsonEncodedText HardwareName = JsonEncodedText.Encode("hardwareName");
+        public static readonly JsonEncodedText SensorType = JsonEncodedText.Encode("sensorType");
+        public static readonly JsonEncodedText Name = JsonEncodedText.Encode("name");
+        public static readonly JsonEncodedText Unit = JsonEncodedText.Encode("unit");
+    }
+}
+
+internal readonly record struct SmartDrive(string Name, string? DeviceId, int? TemperatureC, int? HealthPct, string Status)
+{
+    public void Write(Utf8JsonWriter json)
+    {
+        json.WriteStartObject();
+        json.WriteString("name"u8, Name);
+        json.WriteString("deviceId"u8, DeviceId);
+        if (TemperatureC is { } temperature) json.WriteNumber("temperatureC"u8, temperature);
+        else json.WriteNull("temperatureC"u8);
+        if (HealthPct is { } health) json.WriteNumber("healthPct"u8, health);
+        else json.WriteNull("healthPct"u8);
+        json.WriteString("status"u8, Status);
+        json.WriteEndObject();
+    }
+}
 
 internal sealed class UpdateVisitor : IVisitor
 {
+    private sealed record HardwareMetadata(JsonEncodedText Id, JsonEncodedText Group, JsonEncodedText Name);
+
+    private readonly ConditionalWeakTable<IHardware, HardwareMetadata> hardwareMetadata = new();
+    private readonly ConditionalWeakTable<ISensor, SensorMetadata> sensorMetadata = new();
+    private bool tray;
+    private bool refreshStorage;
+    private long? lastStorageSample;
+
     public List<SensorReading> Sensors { get; } = [];
+    public List<SensorReading> StorageSensors { get; } = [];
     public List<SmartDrive> SmartDrives { get; } = [];
+
+    public void Sample(IComputer computer, bool trayMode)
+    {
+        tray = trayMode;
+        refreshStorage = !tray && (lastStorageSample is not { } last ||
+            Stopwatch.GetElapsedTime(last) >= TimeSpan.FromSeconds(30));
+        Sensors.Clear();
+        if (refreshStorage)
+        {
+            lastStorageSample = Stopwatch.GetTimestamp();
+            StorageSensors.Clear();
+            SmartDrives.Clear();
+        }
+        computer.Accept(this);
+    }
 
     public void VisitComputer(IComputer computer) => computer.Traverse(this);
 
     public void VisitHardware(IHardware hardware)
     {
-        hardware.Update();
-        var hardwareId = hardware.Identifier.ToString();
-        var group = hardware.HardwareType switch
+        var type = hardware.HardwareType;
+        var storage = type == HardwareType.Storage;
+        if ((tray && type is not (HardwareType.Cpu or HardwareType.GpuAmd or HardwareType.GpuIntel or HardwareType.GpuNvidia)) ||
+            (storage && !refreshStorage))
         {
-            HardwareType.Cpu => "CPU",
-            HardwareType.GpuAmd or HardwareType.GpuIntel or HardwareType.GpuNvidia => "GPU",
-            HardwareType.SuperIO or HardwareType.EmbeddedController => "Motherboard",
-            _ => hardware.HardwareType.ToString(),
-        };
+            return;
+        }
 
+        hardware.Update();
+        var readings = storage ? StorageSensors : Sensors;
         foreach (var sensor in hardware.Sensors)
         {
-            if (Finite(sensor.Value) is { } value)
+            if (Finite(sensor.Value) is not { } value)
             {
-                Sensors.Add(new SensorReading(sensor.Identifier.ToString(), hardwareId, group, hardware.Name,
-                    sensor.SensorType.ToString(), sensor.Name, value, Finite(sensor.Min) ?? value,
-                    Finite(sensor.Max) ?? value, Unit(sensor.SensorType)));
+                continue;
             }
+            if (!sensorMetadata.TryGetValue(sensor, out var metadata))
+            {
+                if (!hardwareMetadata.TryGetValue(hardware, out var device))
+                {
+                    var group = type switch
+                    {
+                        HardwareType.Cpu => "CPU",
+                        HardwareType.GpuAmd or HardwareType.GpuIntel or HardwareType.GpuNvidia => "GPU",
+                        HardwareType.SuperIO or HardwareType.EmbeddedController => "Motherboard",
+                        _ => type.ToString(),
+                    };
+                    device = new(JsonEncodedText.Encode(hardware.Identifier.ToString()), JsonEncodedText.Encode(group),
+                        JsonEncodedText.Encode(hardware.Name));
+                    hardwareMetadata.Add(hardware, device);
+                }
+                metadata = new(JsonEncodedText.Encode(sensor.Identifier.ToString()), device.Id, device.Group, device.Name,
+                    JsonEncodedText.Encode(sensor.SensorType.ToString()), JsonEncodedText.Encode(sensor.Name),
+                    JsonEncodedText.Encode(Unit(sensor.SensorType)));
+                sensorMetadata.Add(sensor, metadata);
+            }
+            readings.Add(new(metadata, value, Finite(sensor.Min) ?? value, Finite(sensor.Max) ?? value));
         }
 
         if (hardware is StorageDevice drive)
         {
-            var storage = drive.Storage;
-            var smart = storage.Smart;
+            var disk = drive.Storage;
+            var smart = disk.Smart;
             var status = smart.DiskStatus switch
             {
                 DiskStatus.Good => "Healthy",
@@ -181,8 +342,7 @@ internal sealed class UpdateVisitor : IVisitor
                 DiskStatus.Bad => "Critical",
                 _ => "Unknown",
             };
-            SmartDrives.Add(new SmartDrive(drive.Name,
-                storage.DriveNumber >= 0 ? $"PhysicalDrive{storage.DriveNumber}" : null,
+            SmartDrives.Add(new(drive.Name, disk.DriveNumber >= 0 ? $"PhysicalDrive{disk.DriveNumber}" : null,
                 smart.Temperature, smart.Life is >= 0 and <= 100 ? smart.Life : null, status));
         }
 

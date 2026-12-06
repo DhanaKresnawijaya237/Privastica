@@ -8,22 +8,32 @@ use super::MIB;
 
 pub(super) struct OsMetrics {
     system: System,
-    network: NetworkSampler,
+    network: Option<NetworkSampler>,
     #[cfg(windows)]
-    disk_counters: Option<windows_metrics::DiskCounters>,
+    disk_counters: Option<Option<windows_metrics::DiskCounters>>,
 }
 
 impl OsMetrics {
     pub(super) fn new() -> Self {
         Self {
             system: System::new_with_specifics(RefreshKind::nothing().with_cpu(cpu_refresh())),
-            network: NetworkSampler::new(),
+            network: None,
             #[cfg(windows)]
-            disk_counters: windows_metrics::DiskCounters::new(),
+            disk_counters: None,
         }
     }
 
-    pub(super) fn cpu(&mut self) -> CpuMetrics {
+    pub(super) fn cpu(&mut self, detailed: bool) -> CpuMetrics {
+        if !detailed {
+            self.system.refresh_cpu_usage();
+            return CpuMetrics {
+                total_usage_pct: f64::from(self.system.global_cpu_usage()),
+                core_usages_pct: Vec::new(),
+                clock_mhz: 0.0,
+                package_temp_c: None,
+                package_power_w: None,
+            };
+        }
         self.system.refresh_cpu_specifics(cpu_refresh());
         let cpus = self.system.cpus();
         let mut clock_sum = 0.0;
@@ -48,9 +58,9 @@ impl OsMetrics {
         }
     }
 
-    pub(super) fn memory(&mut self) -> MemoryMetrics {
+    pub(super) fn memory(&mut self, _detailed: bool) -> MemoryMetrics {
         #[cfg(windows)]
-        if let Some(memory) = windows_metrics::memory() {
+        if let Some(memory) = windows_metrics::memory(_detailed) {
             return memory;
         }
 
@@ -66,16 +76,29 @@ impl OsMetrics {
     }
 
     pub(super) fn network(&mut self) -> Vec<NetworkMetrics> {
-        self.network.sample()
+        self.network
+            .get_or_insert_with(NetworkSampler::new)
+            .sample()
     }
 
     pub(super) fn disks(&mut self) -> Vec<DiskMetrics> {
         #[cfg(windows)]
-        if let Some(counters) = &mut self.disk_counters {
+        if let Some(counters) = self
+            .disk_counters
+            .get_or_insert_with(windows_metrics::DiskCounters::new)
+        {
             return counters.sample();
         }
 
         Vec::new()
+    }
+
+    pub(super) fn stop_active_sampling(&mut self) {
+        self.network = None;
+        #[cfg(windows)]
+        {
+            self.disk_counters = None;
+        }
     }
 }
 
@@ -139,6 +162,9 @@ impl NetworkSampler {
 use windows_metrics::NetworkSampler;
 
 #[cfg(windows)]
+pub(super) use windows_metrics::ForegroundGpu;
+
+#[cfg(windows)]
 mod windows_metrics {
     use super::*;
     use crate::telemetry::drivers::physical_drive_id;
@@ -165,20 +191,21 @@ mod windows_metrics {
         core::{GUID, PCWSTR, w},
     };
 
-    pub(super) fn memory() -> Option<MemoryMetrics> {
+    pub(super) fn memory(detailed: bool) -> Option<MemoryMetrics> {
         let mut status = MEMORYSTATUSEX {
             dwLength: size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
         };
         unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
         let mut performance = PERFORMANCE_INFORMATION::default();
-        let performance_available = unsafe {
-            GetPerformanceInfo(
-                &mut performance,
-                size_of::<PERFORMANCE_INFORMATION>() as u32,
-            )
-        }
-        .is_ok();
+        let performance_available = detailed
+            && unsafe {
+                GetPerformanceInfo(
+                    &mut performance,
+                    size_of::<PERFORMANCE_INFORMATION>() as u32,
+                )
+            }
+            .is_ok();
         let in_mb = |pages: usize| {
             if performance_available {
                 (pages as u64).saturating_mul(performance.PageSize as u64) / MIB
@@ -208,12 +235,10 @@ mod windows_metrics {
 
     impl NetworkSampler {
         pub(super) fn new() -> Self {
-            let mut network = Self {
+            Self {
                 previous: HashMap::new(),
                 sampled_at: Instant::now(),
-            };
-            network.sample();
-            network
+            }
         }
 
         pub(super) fn sample(&mut self) -> Vec<NetworkMetrics> {
@@ -327,7 +352,7 @@ mod windows_metrics {
                 if counter.is_invalid() {
                     continue;
                 }
-                for item in self.values(counter) {
+                for item in counter_values(&mut self.buffer, counter) {
                     if !matches!(
                         item.FmtValue.CStatus,
                         PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
@@ -369,38 +394,97 @@ mod windows_metrics {
             }
             disks.into_values().collect()
         }
-
-        fn values(&mut self, counter: PDH_HCOUNTER) -> &[PDH_FMT_COUNTERVALUE_ITEM_W] {
-            let item_size = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-            for _ in 0..2 {
-                let mut bytes = (self.buffer.len() * item_size) as u32;
-                let mut count = 0;
-                let output = (!self.buffer.is_empty()).then(|| self.buffer.as_mut_ptr());
-                let status = unsafe {
-                    PdhGetFormattedCounterArrayW(
-                        counter,
-                        PDH_FMT_DOUBLE,
-                        &mut bytes,
-                        &mut count,
-                        output,
-                    )
-                };
-                if status == 0 {
-                    return self.buffer.get(..count as usize).unwrap_or_default();
-                }
-                if status != PDH_MORE_DATA {
-                    break;
-                }
-                self.buffer
-                    .resize((bytes as usize).div_ceil(item_size), Default::default());
-            }
-            &[]
-        }
     }
 
     impl Drop for DiskCounters {
         fn drop(&mut self) {
             unsafe { PdhCloseQuery(self.query) };
         }
+    }
+
+    pub(crate) struct ForegroundGpu {
+        query: PDH_HQUERY,
+        counter: PDH_HCOUNTER,
+        buffer: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
+    }
+
+    // Like DiskCounters, the supervisor exclusively owns these PDH handles and buffer.
+    unsafe impl Send for ForegroundGpu {}
+
+    impl ForegroundGpu {
+        pub(crate) fn new() -> Option<Self> {
+            let mut query = PDH_HQUERY::default();
+            if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+                return None;
+            }
+            let mut gpu = Self {
+                query,
+                counter: PDH_HCOUNTER::default(),
+                buffer: Vec::new(),
+            };
+            let path = w!(r"\GPU Engine(*)\Utilization Percentage");
+            if unsafe { PdhAddEnglishCounterW(query, path, 0, &mut gpu.counter) } != 0 {
+                return None;
+            }
+            Some(gpu)
+        }
+
+        pub(crate) fn is_rendering(&mut self, pid: u32) -> bool {
+            if unsafe { PdhCollectQueryData(self.query) } != 0 {
+                return false;
+            }
+            let prefix = format!("pid_{pid}_").encode_utf16().collect::<Vec<_>>();
+            let suffix = w!("engtype_3D");
+            let suffix = unsafe { suffix.as_wide() };
+            counter_values(&mut self.buffer, self.counter)
+                .iter()
+                .any(|item| {
+                    if !matches!(
+                        item.FmtValue.CStatus,
+                        PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
+                    ) || item.szName.is_null()
+                    {
+                        return false;
+                    }
+                    let name = unsafe { item.szName.as_wide() };
+                    let value = unsafe { item.FmtValue.Anonymous.doubleValue };
+                    name.starts_with(&prefix) && name.ends_with(suffix) && value > 0.0
+                })
+        }
+    }
+
+    impl Drop for ForegroundGpu {
+        fn drop(&mut self) {
+            unsafe { PdhCloseQuery(self.query) };
+        }
+    }
+
+    fn counter_values(
+        buffer: &mut Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
+        counter: PDH_HCOUNTER,
+    ) -> &[PDH_FMT_COUNTERVALUE_ITEM_W] {
+        let item_size = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+        for _ in 0..2 {
+            let mut bytes = (buffer.len() * item_size) as u32;
+            let mut count = 0;
+            let output = (!buffer.is_empty()).then(|| buffer.as_mut_ptr());
+            let status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    counter,
+                    PDH_FMT_DOUBLE,
+                    &mut bytes,
+                    &mut count,
+                    output,
+                )
+            };
+            if status == 0 {
+                return buffer.get(..count as usize).unwrap_or_default();
+            }
+            if status != PDH_MORE_DATA {
+                break;
+            }
+            buffer.resize((bytes as usize).div_ceil(item_size), Default::default());
+        }
+        &[]
     }
 }

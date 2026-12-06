@@ -1,4 +1,28 @@
+param([string] $AuditManifest)
+
 $ErrorActionPreference = 'Stop'
+
+function Assert-DriverFree([string[]] $Files) {
+    $legacyDriverName = 'WinRing0'
+    $utf16Name = $legacyDriverName.ToCharArray() -join "`0"
+    foreach ($file in $Files) {
+        $contents = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file))
+        if ($contents.IndexOf($legacyDriverName, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $contents.IndexOf($utf16Name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "The sidecar artifact contains a prohibited driver reference: $file"
+        }
+    }
+    Write-Host "Audited $($Files.Count) sidecar artifact(s)."
+}
+
+if ($AuditManifest) {
+    $files = @(Get-Content -LiteralPath $AuditManifest -Encoding UTF8)
+    if ($files.Count -eq 0) {
+        throw 'The sidecar bundle audit has no input files.'
+    }
+    Assert-DriverFree $files
+    return
+}
 
 $ramSpdCommit = '3b47b960e0830fef344624ad5e389675d5f0a1ce'
 $ramSpdSha256 = 'A1A0B3C3E94FEA2D88A70ABB74A08776A7602866B1E2D6EA6C3AB262DDA925BA'
@@ -64,14 +88,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $exe = Join-Path $publish 'lhm-bridge.exe'
-# The bundle is uncompressed, so this checks both the apphost and its embedded files.
-$legacyDriverName = 'WinRing0'
-$utf16Name = $legacyDriverName.ToCharArray() -join "`0"
-$bundle = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
-if ($bundle.IndexOf($legacyDriverName, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-    $bundle.IndexOf($utf16Name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-    throw 'The sidecar bundle contains a prohibited driver reference.'
-}
+# MSBuild audits the uncompressed inputs before generating the executable.
+Assert-DriverFree $exe
 
 $binaries = Join-Path $PSScriptRoot '../../src-tauri/binaries'
 New-Item -ItemType Directory -Force -Path $binaries | Out-Null

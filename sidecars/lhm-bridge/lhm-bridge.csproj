@@ -5,7 +5,11 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
-    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
+    <InvariantGlobalization>true</InvariantGlobalization>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <DebugType>none</DebugType>
     <ResolveAssemblyReferencesFindRelatedFiles>false</ResolveAssemblyReferencesFindRelatedFiles>
@@ -31,4 +35,12 @@
     <EmbeddedResource Include="dependencies/ThirdPartyNotices.txt" />
     <EmbeddedResource Include="obj/ramspdtoolkit-LICENSE" LogicalName="RAMSPDToolkit.LICENSE" />
   </ItemGroup>
+  <Target Name="AuditBundleInputs" BeforeTargets="GenerateSingleFileBundle" DependsOnTargets="PrepareForBundle">
+    <PropertyGroup>
+      <BundleAuditManifest>$(IntermediateOutputPath)bundle-audit.txt</BundleAuditManifest>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(BundleAuditManifest)" Lines="@(FilesToBundle->'%(FullPath)')"
+      Overwrite="true" Encoding="UTF-8" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\build.ps1&quot; -AuditManifest &quot;$(BundleAuditManifest)&quot;" />
+  </Target>
 </Project>

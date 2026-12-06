@@ -2,8 +2,8 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { StaticSystemInfo } from "../contracts/system";
 import type { DiskMetrics, GpuMetrics, NetworkMetrics, SensorReading, TelemetryFrame } from "../contracts/telemetry";
-import { getStaticSystemInfo, startTelemetryStream } from "../services/ipc";
-import type { PollingInterval } from "./uiStore";
+import { getStaticSystemInfo, setActiveView, setSensorsRequested, startTelemetryStream } from "../services/ipc";
+import { useUiStore, type PollingInterval, type Route } from "./uiStore";
 
 export const HISTORY_CAPACITY = 120;
 
@@ -56,6 +56,10 @@ class DeviceHistory<K extends string> {
   get(id: string, key: K) {
     return this.devices.get(id)?.rings[key];
   }
+
+  clear() {
+    this.devices.clear();
+  }
 }
 
 const timestamps = ring();
@@ -64,7 +68,23 @@ const gpuHistory = new DeviceHistory(gpuMetrics);
 const networkHistory = new DeviceHistory(netMetrics);
 const diskHistory = new DeviceHistory(diskMetrics);
 const sensorHistory = new DeviceHistory(["value"] as const);
+let trackSensorHistory = false;
+let sensorHistoryExpiry: ReturnType<typeof setTimeout> | undefined;
 let sampleCount = 0;
+
+function setSensorHistoryActive(active: boolean) {
+  if (active === trackSensorHistory) return;
+  trackSensorHistory = active;
+  if (active) {
+    clearTimeout(sensorHistoryExpiry);
+    sensorHistoryExpiry = undefined;
+  } else {
+    sensorHistoryExpiry = setTimeout(() => {
+      sensorHistory.clear();
+      sensorHistoryExpiry = undefined;
+    }, 30_000);
+  }
+}
 
 export const memoryUsedPct = (usedMb: number, totalMb: number) => totalMb > 0 ? usedMb / totalMb * 100 : 0;
 
@@ -95,7 +115,9 @@ function append(frame: TelemetryFrame) {
     networkHistory.write(adapter.interfaceName, adapter, sampleCount, index);
   }
   for (const gpu of frame.gpus) gpuHistory.write(gpu.id, gpu, sampleCount, index);
-  for (const sensor of frame.sensors) sensorHistory.write(sensor.id, sensor, sampleCount, index);
+  if (trackSensorHistory) {
+    for (const sensor of frame.sensors) sensorHistory.write(sensor.id, sensor, sampleCount, index);
+  }
   values.diskReadBytesPerSec[index] = read;
   values.diskWriteBytesPerSec[index] = write;
   values.networkRxBytesPerSec[index] = rx;
@@ -104,7 +126,9 @@ function append(frame: TelemetryFrame) {
   gpuHistory.clearMissing(sampleCount, index);
   networkHistory.clearMissing(sampleCount, index);
   diskHistory.clearMissing(sampleCount, index);
-  sensorHistory.clearMissing(sampleCount, index);
+  if (trackSensorHistory || sensorHistoryExpiry !== undefined) {
+    sensorHistory.clearMissing(sampleCount, index);
+  }
   sampleCount++;
 }
 
@@ -164,10 +188,27 @@ export function connectTelemetry(interval: PollingInterval) {
   consumers++;
   if (!connection) {
     const reportError = (error: unknown) => useTelemetryStore.setState({ error: String(error) });
+    let route: Route | undefined;
+    let searchOpen: boolean | undefined;
+    const updateView = (state: ReturnType<typeof useUiStore.getState>) => {
+      if (route !== state.lastActiveRoute) {
+        route = state.lastActiveRoute;
+        setSensorHistoryActive(route === "sensors");
+        void setActiveView(route).catch(reportError);
+      }
+      if (searchOpen !== state.searchOpen) {
+        searchOpen = state.searchOpen;
+        void setSensorsRequested(searchOpen).catch(reportError);
+      }
+    };
+    const unsubscribe = useUiStore.subscribe(updateView);
+    updateView(useUiStore.getState());
     void refreshSystemInfo().catch(reportError);
-    connection = startTelemetryStream(interval, receive).catch((error: unknown) => {
-      reportError(error);
-      return () => {};
+    connection = startTelemetryStream(interval, receive).catch(reportError).then((dispose) => () => {
+      unsubscribe();
+      setSensorHistoryActive(false);
+      if (searchOpen) void setSensorsRequested(false).catch(reportError);
+      dispose?.();
     });
   }
   return () => {

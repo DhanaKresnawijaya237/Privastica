@@ -47,6 +47,14 @@ export async function setTelemetryInterval(intervalMs: number): Promise<void> {
   return invoke("set_telemetry_interval", { intervalMs });
 }
 
+export async function setActiveView(route: string): Promise<void> {
+  if (!useMock) await invoke("set_active_view", { route });
+}
+
+export async function setSensorsRequested(requested: boolean): Promise<void> {
+  if (!useMock) await invoke("set_sensors_requested", { requested });
+}
+
 export async function resetSensorMinmax(): Promise<void> {
   if (useMock) return mock.resetSensorMinmax();
   return invoke("reset_sensor_minmax");

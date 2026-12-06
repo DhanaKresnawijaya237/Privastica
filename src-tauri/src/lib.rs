@@ -24,10 +24,9 @@ struct AppState {
     storage: Arc<Storage>,
     settings: SettingsStore,
     desktop_change: tokio::sync::Mutex<()>,
+    overlay_destroyed: tokio::sync::Notify,
     #[cfg(windows)]
     job: Arc<lhm_bridge::KillOnCloseJob>,
-    #[cfg(windows)]
-    lhm: lhm_bridge::LhmBridge,
     #[cfg(windows)]
     presentmon: Option<presentmon_bridge::PresentMonCapture>,
 }
@@ -39,7 +38,6 @@ impl AppState {
         self.storage.cancel_all();
         #[cfg(windows)]
         {
-            self.lhm.stop();
             if let Some(capture) = &self.presentmon {
                 capture.stop();
             }
@@ -79,6 +77,16 @@ fn start_telemetry_stream(
 fn set_telemetry_interval(state: State<'_, AppState>, interval_ms: u64) -> Result<(), String> {
     state.telemetry.set_interval(interval_ms);
     Ok(())
+}
+
+#[tauri::command]
+fn set_active_view(state: State<'_, AppState>, route: String) {
+    state.telemetry.set_active_view(route);
+}
+
+#[tauri::command]
+fn set_sensors_requested(state: State<'_, AppState>, requested: bool) {
+    state.telemetry.set_sensors_requested(requested);
 }
 
 #[tauri::command]
@@ -195,23 +203,45 @@ pub fn run() {
         .setup(|app| {
             let lhm = LhmSnapshotStore::default();
             let presentmon = PresentMonSnapshotStore::default();
-            let telemetry = Telemetry::new(lhm.clone(), presentmon.clone());
             let settings = SettingsStore::load(
                 app.path().app_config_dir()?.join("settings.json"),
                 app.autolaunch().is_enabled().ok(),
             );
-            telemetry.set_interval(settings.get().polling_interval_ms);
+            let initial = settings.get();
+            let main_visible = app.get_webview_window("main").is_some_and(|window| {
+                window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
+            });
             #[cfg(windows)]
             let job = Arc::new(lhm_bridge::KillOnCloseJob::new()?);
+            #[cfg(windows)]
+            let bridge = lhm_bridge::start(
+                app.handle().clone(),
+                lhm.clone(),
+                job.clone(),
+                initial.polling_interval_ms,
+                !main_visible,
+            );
+            let telemetry = Telemetry::new(
+                lhm,
+                #[cfg(windows)]
+                bridge,
+                presentmon.clone(),
+                &initial,
+                main_visible,
+            );
             app.manage(AppState {
+                #[cfg(windows)]
+                presentmon: presentmon_bridge::start(
+                    app.handle().clone(),
+                    presentmon,
+                    job.clone(),
+                    telemetry.clone(),
+                ),
                 telemetry,
                 storage: Arc::new(Storage::default()),
                 settings,
                 desktop_change: tokio::sync::Mutex::new(()),
-                #[cfg(windows)]
-                lhm: lhm_bridge::start(app.handle().clone(), lhm, job.clone()),
-                #[cfg(windows)]
-                presentmon: presentmon_bridge::start(app.handle(), presentmon, &job),
+                overlay_destroyed: tokio::sync::Notify::new(),
                 #[cfg(windows)]
                 job,
             });
@@ -236,6 +266,8 @@ pub fn run() {
             get_static_system_info,
             start_telemetry_stream,
             set_telemetry_interval,
+            set_active_view,
+            set_sensors_requested,
             reset_sensor_minmax,
             scan_drive,
             cancel_scan,
@@ -246,9 +278,17 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Privastica")
-        .run(|app, event| {
-            if matches!(event, RunEvent::Exit) {
-                app.state::<AppState>().shutdown();
+        .run(|app, event| match event {
+            RunEvent::Exit => app.state::<AppState>().shutdown(),
+            RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if label == "overlay" => {
+                let state = app.state::<AppState>();
+                state.telemetry.set_overlay_visible(false);
+                state.overlay_destroyed.notify_one();
             }
+            _ => {}
         });
 }

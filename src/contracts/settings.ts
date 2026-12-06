@@ -6,6 +6,7 @@ export interface UserSettings {
   minimizeToTrayOnClose: boolean;
   launchOnStartup: boolean;
   pinnedSensorIds: string[];
+  alwaysTrackFps?: boolean;
   overlayEnabled: boolean;
   overlayPosition: { x: number; y: number } | null;
   overlayOpacity: number;
@@ -19,6 +20,7 @@ export const defaultSettings: UserSettings = {
   minimizeToTrayOnClose: true,
   launchOnStartup: false,
   pinnedSensorIds: [],
+  alwaysTrackFps: false,
   overlayEnabled: false,
   overlayPosition: null,
   overlayOpacity: 0.9,

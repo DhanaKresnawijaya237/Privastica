@@ -27,18 +27,21 @@ fn sidecar(
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use tauri::{AppHandle, Manager, WebviewWindow, async_runtime, ipc::Channel};
+use tauri::{AppHandle, WebviewWindow, async_runtime, ipc::Channel};
 use tokio::{sync::Notify, time::Instant};
 
-use crate::contracts::{
-    Capabilities, DiskMetrics, DriveInfo, FpsMetrics, SensorReading, StaticSystemInfo,
-    TelemetryFrame,
+use crate::{
+    contracts::{
+        Capabilities, DiskMetrics, DriveInfo, FpsMetrics, SensorReading, StaticSystemInfo,
+        TelemetryFrame,
+    },
+    settings::Settings,
 };
 
 use self::{
@@ -50,14 +53,17 @@ pub use lhm_bridge::LhmSnapshotStore;
 pub use presentmon_bridge::PresentMonSnapshotStore;
 
 const MIB: u64 = 1024 * 1024;
-const DEFAULT_INTERVAL_MS: u64 = 1000;
+const TRAY_INTERVAL_MS: u64 = 3000;
 
+#[derive(Clone)]
 pub struct Telemetry {
     shared: Arc<Shared>,
 }
 
 struct Shared {
     lhm: LhmSnapshotStore,
+    #[cfg(windows)]
+    lhm_bridge: lhm_bridge::LhmBridge,
     present_mon: PresentMonSnapshotStore,
     inventory: OnceLock<StaticSystemInfo>,
     interval_ms: AtomicU64,
@@ -65,7 +71,14 @@ struct Shared {
     stream_changed: Notify,
     paused: AtomicBool,
     stopped: AtomicBool,
-    sensor_ranges: Mutex<SensorRanges>,
+    main_visible: AtomicBool,
+    overlay_visible: AtomicBool,
+    active_route: RwLock<String>,
+    sensors_requested: AtomicBool,
+    pinned_sensor_ids: RwLock<Vec<String>>,
+    always_track_fps: AtomicBool,
+    #[cfg(windows)]
+    fps_changed: Notify,
 }
 
 struct Subscription {
@@ -74,18 +87,33 @@ struct Subscription {
 }
 
 impl Telemetry {
-    pub fn new(lhm: LhmSnapshotStore, present_mon: PresentMonSnapshotStore) -> Self {
+    pub(crate) fn new(
+        lhm: LhmSnapshotStore,
+        #[cfg(windows)] lhm_bridge: lhm_bridge::LhmBridge,
+        present_mon: PresentMonSnapshotStore,
+        settings: &Settings,
+        main_visible: bool,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 lhm,
+                #[cfg(windows)]
+                lhm_bridge,
                 present_mon,
                 inventory: OnceLock::new(),
-                interval_ms: AtomicU64::new(DEFAULT_INTERVAL_MS),
+                interval_ms: AtomicU64::new(settings.polling_interval_ms),
                 stream: Mutex::new(None),
                 stream_changed: Notify::new(),
                 paused: AtomicBool::new(false),
                 stopped: AtomicBool::new(false),
-                sensor_ranges: Mutex::new(SensorRanges::default()),
+                main_visible: AtomicBool::new(main_visible),
+                overlay_visible: AtomicBool::new(false),
+                active_route: RwLock::new(settings.last_active_route.as_str().to_owned()),
+                sensors_requested: AtomicBool::new(false),
+                pinned_sensor_ids: RwLock::new(settings.pinned_sensor_ids.clone()),
+                always_track_fps: AtomicBool::new(settings.always_track_fps),
+                #[cfg(windows)]
+                fps_changed: Notify::new(),
             }),
         }
     }
@@ -94,11 +122,20 @@ impl Telemetry {
         let shared = Arc::clone(&self.shared);
         tokio::task::spawn_blocking(move || {
             let mut info = shared.inventory.get_or_init(static_inventory).clone();
-            let lhm = shared.lhm_snapshot();
+            let lhm_connected = shared
+                .with_lhm(|lhm| {
+                    for drive in &mut info.drives {
+                        if let Some(smart) = smart_drive(lhm, &drive.id) {
+                            drive.smart_health_pct = smart.health_pct;
+                            drive.smart_status = smart.status.clone();
+                        }
+                    }
+                })
+                .is_some();
             info.capabilities = Capabilities {
                 is_elevated: capabilities::is_elevated(),
                 pawn_io_installed: capabilities::pawn_io_installed(),
-                lhm_connected: lhm.is_some(),
+                lhm_connected,
                 present_mon_available: shared
                     .present_mon
                     .read()
@@ -109,14 +146,6 @@ impl Telemetry {
                 && info.drives.iter().any(|drive| {
                     !drive.mount_point.is_empty() && drive.file_system.eq_ignore_ascii_case("NTFS")
                 });
-            if let Some(lhm) = lhm {
-                for drive in &mut info.drives {
-                    if let Some(smart) = smart_drive(&lhm, &drive.id) {
-                        drive.smart_health_pct = smart.health_pct;
-                        drive.smart_status = smart.status.clone();
-                    }
-                }
-            }
             info
         })
         .await
@@ -130,9 +159,7 @@ impl Telemetry {
         channel: Channel<TelemetryFrame>,
     ) {
         let mut stream = self.shared.stream.lock().unwrap_or_else(|e| e.into_inner());
-        self.shared
-            .interval_ms
-            .store(clamp_interval(interval_ms), Ordering::Relaxed);
+        self.set_interval(interval_ms);
         *stream = Some(Arc::new(Subscription { webview, channel }));
         self.shared.stream_changed.notify_one();
     }
@@ -147,24 +174,123 @@ impl Telemetry {
 
     pub fn toggle_paused(&self) -> bool {
         let was_paused = self.shared.paused.fetch_xor(true, Ordering::Relaxed);
-        self.shared.stream_changed.notify_one();
+        #[cfg(windows)]
+        self.shared.lhm_bridge.set_paused(!was_paused);
+        self.visibility_or_view_changed();
         !was_paused
     }
 
     pub fn stop(&self) {
         self.shared.stopped.store(true, Ordering::Relaxed);
         self.shared.stream_changed.notify_one();
+        #[cfg(windows)]
+        self.shared.lhm_bridge.stop();
     }
 
     pub fn set_interval(&self, interval_ms: u64) {
         let interval_ms = clamp_interval(interval_ms);
         if self.shared.interval_ms.swap(interval_ms, Ordering::Relaxed) != interval_ms {
+            #[cfg(windows)]
+            self.shared.lhm_bridge.set_interval(interval_ms);
             self.shared.stream_changed.notify_one();
         }
     }
 
+    pub fn set_main_visible(&self, visible: bool) -> bool {
+        if self.shared.main_visible.swap(visible, Ordering::Relaxed) == visible {
+            return false;
+        }
+        self.visibility_changed();
+        true
+    }
+
+    pub fn set_overlay_visible(&self, visible: bool) {
+        if self.shared.overlay_visible.swap(visible, Ordering::Relaxed) != visible {
+            self.visibility_changed();
+        }
+    }
+
+    fn visibility_changed(&self) {
+        #[cfg(windows)]
+        self.shared.lhm_bridge.set_tray_mode(|| {
+            !self.shared.main_visible.load(Ordering::Relaxed)
+                && !self.shared.overlay_visible.load(Ordering::Relaxed)
+        });
+        self.visibility_or_view_changed();
+    }
+
+    fn visibility_or_view_changed(&self) {
+        self.shared.stream_changed.notify_one();
+        #[cfg(windows)]
+        self.shared.fps_changed.notify_one();
+    }
+
+    pub fn set_active_view(&self, route: String) {
+        let mut active = self.shared.active_route.write().unwrap();
+        if *active != route {
+            *active = route;
+            self.visibility_or_view_changed();
+        }
+    }
+
+    pub fn set_sensors_requested(&self, requested: bool) {
+        if self
+            .shared
+            .sensors_requested
+            .swap(requested, Ordering::Relaxed)
+            != requested
+        {
+            self.shared.stream_changed.notify_one();
+        }
+    }
+
+    pub(crate) fn update_settings(&self, previous: &Settings, settings: &Settings) {
+        if previous.polling_interval_ms != settings.polling_interval_ms {
+            self.set_interval(settings.polling_interval_ms);
+        }
+        if previous.pinned_sensor_ids != settings.pinned_sensor_ids {
+            self.shared
+                .pinned_sensor_ids
+                .write()
+                .unwrap()
+                .clone_from(&settings.pinned_sensor_ids);
+            self.shared.stream_changed.notify_one();
+        }
+        if previous.always_track_fps != settings.always_track_fps {
+            self.shared
+                .always_track_fps
+                .store(settings.always_track_fps, Ordering::Relaxed);
+            self.visibility_or_view_changed();
+        }
+    }
+
+    #[cfg(windows)]
+    fn fps_demand(&self) -> Option<bool> {
+        if self.is_paused() {
+            return None;
+        }
+        let always = self.shared.always_track_fps.load(Ordering::Relaxed);
+        (self.shared.overlay_visible.load(Ordering::Relaxed)
+            || (self.shared.main_visible.load(Ordering::Relaxed)
+                && matches!(
+                    self.shared.active_route.read().unwrap().as_str(),
+                    "overview" | "network-display"
+                )))
+        .then_some(always)
+    }
+
+    #[cfg(windows)]
+    fn gpu_is_busy(&self) -> bool {
+        self.shared
+            .with_lhm(|lhm| lhm.gpus.iter().any(|gpu| gpu.usage_pct > 12.0))
+            .unwrap_or(false)
+    }
+
     // Call on PageLoadEvent::Started to also release subscriptions before a WebView reload.
     pub fn stop_stream(&self, webview_label: &str) {
+        if webview_label == "main" {
+            self.set_sensors_requested(false);
+        }
         let mut stream = self.shared.stream.lock().unwrap_or_else(|e| e.into_inner());
         if stream
             .as_ref()
@@ -176,107 +302,119 @@ impl Telemetry {
     }
 
     pub fn reset_sensor_minmax(&self) {
-        self.shared
-            .sensor_ranges
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset();
+        self.shared.lhm.reset_sensor_minmax();
     }
 }
 
 impl Shared {
     async fn broadcast(self: Arc<Self>, app: AppHandle) {
         let mut os = OsMetrics::new();
-        let mut last_sample = Instant::now();
-        let mut tooltip_at = last_sample;
+        let mut tooltip_at = Instant::now();
+        let mut was_active = false;
         loop {
             let changed = self.stream_changed.notified();
             if self.stopped.load(Ordering::Relaxed) {
                 return;
             }
+            let main = self.main_visible.load(Ordering::Relaxed);
+            let overlay = self.overlay_visible.load(Ordering::Relaxed);
+            let active = main || overlay;
+            if was_active && !active {
+                os.stop_active_sampling();
+            }
+            was_active = active;
             if self.paused.load(Ordering::Relaxed) {
                 changed.await;
                 continue;
             }
-            let interval = Duration::from_millis(self.interval_ms.load(Ordering::Relaxed));
+            let sampled_at = Instant::now();
+            let frame = self.frame(&mut os, main, overlay);
+            if sampled_at >= tooltip_at {
+                crate::desktop::publish_tooltip(&app, &frame);
+                tooltip_at = sampled_at + Duration::from_secs(2);
+            }
+
+            if overlay {
+                crate::desktop::publish_overlay(&app, &frame);
+            }
+            if main {
+                let subscription = self
+                    .stream
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(subscription) = subscription
+                    && subscription.channel.send(frame).is_err()
+                {
+                    let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+                    if stream
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &subscription))
+                    {
+                        *stream = None;
+                    }
+                }
+            }
+            let interval = Duration::from_millis(if active {
+                self.interval_ms.load(Ordering::Relaxed)
+            } else {
+                TRAY_INTERVAL_MS
+            });
             tokio::select! {
                 biased;
-                _ = changed => continue,
-                _ = tokio::time::sleep_until(last_sample + interval) => {}
-            }
-
-            last_sample = Instant::now();
-            let frame = self.frame(&mut os);
-            if last_sample >= tooltip_at {
-                crate::desktop::publish_tooltip(&app, &frame);
-                tooltip_at = last_sample + Duration::from_secs(2);
-            }
-            crate::desktop::publish_overlay(&app, &frame);
-
-            let subscription = self
-                .stream
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if let Some(subscription) = subscription
-                && (app
-                    .get_webview_window(subscription.webview.label())
-                    .is_none()
-                    || (subscription.webview.is_visible().unwrap_or(false)
-                        && subscription.channel.send(frame).is_err()))
-            {
-                let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
-                if stream
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &subscription))
-                {
-                    *stream = None;
-                }
+                _ = changed => {},
+                _ = tokio::time::sleep_until(sampled_at + interval) => {}
             }
         }
     }
 
-    fn lhm_snapshot(&self) -> Option<LhmSnapshot> {
-        self.lhm
-            .read()
-            .ok()
-            .filter(|snapshot| snapshot.is_connected())
-            .map(|snapshot| snapshot.clone())
+    fn with_lhm<T>(&self, read: impl FnOnce(&LhmSnapshot) -> T) -> Option<T> {
+        let max_age =
+            Duration::from_millis((2 * self.interval_ms.load(Ordering::Relaxed)).max(6500));
+        self.lhm.with_snapshot(max_age, read)
     }
 
-    fn frame(&self, os: &mut OsMetrics) -> TelemetryFrame {
+    fn frame(&self, os: &mut OsMetrics, main: bool, overlay: bool) -> TelemetryFrame {
+        let active = main || overlay;
         let timestamp_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let mut cpu = os.cpu();
-        let memory = os.memory();
-        let network = os.network();
-        let mut disks = os.disks();
-        if let Some(info) = self.inventory.get() {
+        let mut cpu = os.cpu(main);
+        let memory = os.memory(main);
+        let network = if active { os.network() } else { Vec::new() };
+        let mut disks = if main { os.disks() } else { Vec::new() };
+        if main && let Some(info) = self.inventory.get() {
             add_disk_mounts(&mut disks, &info.drives);
         }
 
         let (mut gpus, mut sensors) = (Vec::new(), Vec::new());
-        if let Some(lhm) = self.lhm_snapshot() {
+        self.with_lhm(|lhm| {
             cpu.package_temp_c = lhm.cpu_package_temp_c;
             cpu.package_power_w = lhm.cpu_package_power_w;
             for disk in &mut disks {
-                disk.temp_c = smart_drive(&lhm, &disk.id).and_then(|drive| drive.temperature_c);
+                disk.temp_c = smart_drive(lhm, &disk.id).and_then(|drive| drive.temperature_c);
             }
-            gpus = lhm.gpus;
-            sensors = lhm.sensors;
-        }
-        self.sensor_ranges
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .update(&mut sensors);
-        let fps = self
-            .present_mon
-            .read()
-            .ok()
-            .filter(|snapshot| snapshot.available)
-            .map_or_else(empty_fps, |snapshot| snapshot.fps.clone());
+            gpus.clone_from(&lhm.gpus);
+            if main {
+                let route = self.active_route.read().unwrap();
+                if route.as_str() == "sensors" || self.sensors_requested.load(Ordering::Relaxed) {
+                    sensors.clone_from(&lhm.sensors);
+                } else if route.as_str() == "overview" {
+                    let pinned = self.pinned_sensor_ids.read().unwrap();
+                    sensors.extend(pinned.iter().filter_map(|id| {
+                        lhm.sensors.iter().find(|sensor| sensor.id == *id).cloned()
+                    }));
+                }
+            }
+        });
+        let fps = if active {
+            self.present_mon
+                .read()
+                .map_or_else(|_| empty_fps(), |snapshot| snapshot.fps.clone())
+        } else {
+            empty_fps()
+        };
         TelemetryFrame {
             timestamp_ms,
             cpu,
@@ -370,17 +508,21 @@ struct SensorRanges {
 }
 
 impl SensorRanges {
+    #[cfg(any(windows, test))]
     fn update(&mut self, sensors: &mut Vec<SensorReading>) {
         sensors.retain(|sensor| sensor.value.is_finite());
         for sensor in sensors {
-            let (min, max) = self
-                .values
-                .entry(sensor.id.clone())
-                .or_insert((sensor.value, sensor.value));
-            *min = min.min(sensor.value);
-            *max = max.max(sensor.value);
-            sensor.min = *min;
-            sensor.max = *max;
+            if let Some((min, max)) = self.values.get_mut(&sensor.id) {
+                *min = min.min(sensor.value);
+                *max = max.max(sensor.value);
+                sensor.min = *min;
+                sensor.max = *max;
+            } else {
+                self.values
+                    .insert(sensor.id.clone(), (sensor.value, sensor.value));
+                sensor.min = sensor.value;
+                sensor.max = sensor.value;
+            }
         }
     }
 
