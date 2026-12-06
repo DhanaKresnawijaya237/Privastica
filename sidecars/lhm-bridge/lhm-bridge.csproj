@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <ResolveAssemblyReferencesFindRelatedFiles>false</ResolveAssemblyReferencesFindRelatedFiles>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LibreHardwareMonitorVersion>0.9.6</LibreHardwareMonitorVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="dependencies/**" />
+    <!-- Use the official assembly and replace only its RAM SPD dependency. -->
+    <PackageDownload Include="LibreHardwareMonitorLib" Version="[$(LibreHardwareMonitorVersion)]" />
+    <Reference Include="LibreHardwareMonitorLib">
+      <HintPath>$(NuGetPackageRoot)librehardwaremonitorlib/$(LibreHardwareMonitorVersion)/runtimes/win-x64/lib/net8.0/LibreHardwareMonitorLib.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <ProjectReference Include="dependencies/RAMSPDToolkit.PawnIO.csproj" />
+    <PackageReference Include="DiskInfoToolkit" Version="1.1.2" />
+    <PackageReference Include="HidSharp" Version="2.6.4" />
+    <PackageReference Include="Mono.Posix.NETStandard" Version="1.0.0" />
+    <PackageReference Include="System.IO.Ports" Version="10.0.3" />
+    <PackageReference Include="System.Management" Version="10.0.2" />
+    <PackageReference Include="System.Threading.AccessControl" Version="10.0.3" />
+    <EmbeddedResource Include="dependencies/ThirdPartyNotices.txt" />
+    <EmbeddedResource Include="obj/ramspdtoolkit-LICENSE" LogicalName="RAMSPDToolkit.LICENSE" />
+  </ItemGroup>
+</Project>

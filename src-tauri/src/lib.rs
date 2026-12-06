@@ -1,80 +1,201 @@
 pub mod contracts;
+pub mod storage;
+pub mod telemetry;
+
+use std::sync::Arc;
 
 use contracts::{StaticSystemInfo, StorageScanEvent, StorageSubtreeResponse, TelemetryFrame};
-use tauri::ipc::Channel;
+use storage::Storage;
+use tauri::{
+    AppHandle, Manager, RunEvent, State, WebviewWindow, ipc::Channel, webview::PageLoadEvent,
+};
+use telemetry::{LhmSnapshotStore, PresentMonSnapshotStore, Telemetry};
 
-fn pending<T>() -> Result<T, String> {
-    Err("Live backend is unavailable in Phase 0. Start with VITE_USE_MOCK=true.".into())
+#[cfg(windows)]
+use telemetry::{lhm_bridge, presentmon_bridge};
+
+struct AppState {
+    telemetry: Telemetry,
+    storage: Arc<Storage>,
+    #[cfg(windows)]
+    job: Arc<lhm_bridge::KillOnCloseJob>,
+    #[cfg(windows)]
+    lhm: lhm_bridge::LhmBridge,
+    #[cfg(windows)]
+    presentmon: Option<presentmon_bridge::PresentMonCapture>,
+}
+
+impl AppState {
+    fn shutdown(&self) {
+        self.storage.cancel_all();
+        #[cfg(windows)]
+        {
+            self.lhm.stop();
+            if let Some(capture) = &self.presentmon {
+                capture.stop();
+            }
+            self.job.terminate();
+        }
+    }
 }
 
 #[tauri::command]
-fn get_static_system_info() -> Result<StaticSystemInfo, String> {
-    pending()
+async fn get_static_system_info(state: State<'_, AppState>) -> Result<StaticSystemInfo, String> {
+    state.telemetry.static_system_info().await
 }
 
 #[tauri::command]
 fn start_telemetry_stream(
+    state: State<'_, AppState>,
+    webview: WebviewWindow,
     interval_ms: u64,
     on_event: Channel<TelemetryFrame>,
 ) -> Result<(), String> {
-    let _ = (interval_ms, on_event);
-    pending()
+    state.telemetry.start_stream(interval_ms, webview, on_event);
+    Ok(())
 }
 
 #[tauri::command]
-fn set_telemetry_interval(interval_ms: u64) -> Result<(), String> {
-    let _ = interval_ms;
-    pending()
+fn set_telemetry_interval(state: State<'_, AppState>, interval_ms: u64) -> Result<(), String> {
+    state.telemetry.set_interval(interval_ms);
+    Ok(())
 }
 
 #[tauri::command]
-fn reset_sensor_minmax() -> Result<(), String> {
-    pending()
+fn reset_sensor_minmax(state: State<'_, AppState>) -> Result<(), String> {
+    state.telemetry.reset_sensor_minmax();
+    Ok(())
 }
 
 #[tauri::command]
-fn scan_drive(drive: String, on_event: Channel<StorageScanEvent>) -> Result<(), String> {
-    let _ = (drive, on_event);
-    pending()
+async fn scan_drive(
+    state: State<'_, AppState>,
+    drive: String,
+    on_event: Channel<StorageScanEvent>,
+) -> Result<(), String> {
+    state
+        .storage
+        .scan_drive(&drive, move |event| on_event.send(event).is_ok())
 }
 
 #[tauri::command]
-fn cancel_scan(drive: String) -> Result<(), String> {
-    let _ = drive;
-    pending()
+fn cancel_scan(state: State<'_, AppState>, drive: String) -> Result<(), String> {
+    state.storage.cancel_scan(&drive)
 }
 
 #[tauri::command]
-fn get_storage_subtree(
+async fn get_storage_subtree(
+    state: State<'_, AppState>,
     drive: String,
     node_id: u32,
     max_depth: u8,
     min_ratio: f64,
 ) -> Result<StorageSubtreeResponse, String> {
-    let _ = (drive, node_id, max_depth, min_ratio);
-    pending()
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || {
+        storage.get_storage_subtree(&drive, node_id, Some(max_depth), Some(min_ratio))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn reveal_in_explorer(path: String) -> Result<(), String> {
-    let _ = path;
-    pending()
+async fn reveal_in_explorer(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || storage::reveal_in_explorer(&storage, &path))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn move_to_recycle_bin(drive: String, node_id: u32) -> Result<StorageSubtreeResponse, String> {
-    let _ = (drive, node_id);
-    pending()
+async fn move_to_recycle_bin(
+    state: State<'_, AppState>,
+    drive: String,
+    node_id: u32,
+) -> Result<StorageSubtreeResponse, String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || storage::move_to_recycle_bin(&storage, &drive, node_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
+#[cfg(windows)]
 #[tauri::command]
-fn relaunch_as_admin() -> Result<(), String> {
-    pending()
+fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        Win32::{
+            Foundation::{ERROR_CANCELLED, GetLastError, SetLastError, WIN32_ERROR},
+            UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        },
+        core::{PCWSTR, w},
+    };
+
+    if telemetry::capabilities::is_elevated() {
+        return Ok(());
+    }
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let executable: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
+    // Clear the thread's previous error so a cancelled prompt can be identified reliably.
+    let (result, error) = unsafe {
+        SetLastError(WIN32_ERROR(0));
+        let result = ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(executable.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        (result.0 as isize, GetLastError())
+    };
+    if result > 32 {
+        app.exit(0);
+        Ok(())
+    } else if error == ERROR_CANCELLED {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not relaunch as Administrator (shell code {result}, Windows error {}).",
+            error.0
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn relaunch_as_admin(_app: AppHandle) -> Result<(), String> {
+    Err("Administrator relaunch is available on Windows.".into())
 }
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let lhm = LhmSnapshotStore::default();
+            let presentmon = PresentMonSnapshotStore::default();
+            let telemetry = Telemetry::new(lhm.clone(), presentmon.clone());
+            #[cfg(windows)]
+            let job = Arc::new(lhm_bridge::KillOnCloseJob::new()?);
+            app.manage(AppState {
+                telemetry,
+                storage: Arc::new(Storage::default()),
+                #[cfg(windows)]
+                lhm: lhm_bridge::start(app.handle().clone(), lhm, job.clone()),
+                #[cfg(windows)]
+                presentmon: presentmon_bridge::start(app.handle(), presentmon, &job),
+                #[cfg(windows)]
+                job,
+            });
+            Ok(())
+        })
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started
+                && let Some(state) = webview.try_state::<AppState>()
+            {
+                state.telemetry.stop_stream(webview.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_static_system_info,
             start_telemetry_stream,
@@ -87,6 +208,11 @@ pub fn run() {
             move_to_recycle_bin,
             relaunch_as_admin,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Privastica");
+        .build(tauri::generate_context!())
+        .expect("error while building Privastica")
+        .run(|app, event| {
+            if matches!(event, RunEvent::Exit) {
+                app.state::<AppState>().shutdown();
+            }
+        });
 }

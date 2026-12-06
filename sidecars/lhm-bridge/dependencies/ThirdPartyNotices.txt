@@ -1,0 +1,10 @@
+LibreHardwareMonitorLib 0.9.6
+Copyright LibreHardwareMonitor and Contributors
+MPL-2.0, https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6
+
+RAMSPDToolkit 1.4.2
+Copyright 2025 Florian K.
+MPL-2.0, https://github.com/Blacktempel/RAMSPDToolkit/tree/3b47b960e0830fef344624ad5e389675d5f0a1ce
+The Privastica source distribution includes the patch and build project in
+sidecars/lhm-bridge/dependencies. They remove the unused driver selection
+branches and build the library for LibreHardwareMonitor's PawnIO backend.

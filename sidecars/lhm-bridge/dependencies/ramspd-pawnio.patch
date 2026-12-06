@@ -1,0 +1,151 @@
+--- a/ramspdtoolkit/I2CSMBus/SMBusManager.cs
++++ b/ramspdtoolkit/I2CSMBus/SMBusManager.cs
+@@ -9,7 +9,6 @@
+  * LibreHardwareMonitor; Linux Kernel; OpenRGB; WinRing0 (QCute)
+  */
+
+-using BlackSharp.Core.Extensions;
+ using RAMSPDToolkit.Logging;
+ using RAMSPDToolkit.Windows.Driver;
+ using RAMSPDToolkit.Windows.Driver.Implementations;
+@@ -96,7 +95,7 @@
+                 }
+                 else
+                 {
+-                    if (DriverManager.DriverImplementation.Any(DriverImplementation.WinRing0, DriverImplementation.Custom))
++                    if (DriverManager.DriverImplementation == DriverImplementation.Custom)
+                     {
+                         if (UseWMI)
+                         {
+--- a/ramspdtoolkit/Windows/Driver/DriverManager.cs
++++ b/ramspdtoolkit/Windows/Driver/DriverManager.cs
+@@ -12,13 +12,6 @@
+ using RAMSPDToolkit.Logging;
+ using RAMSPDToolkit.Windows.Driver.Implementations;
+ using RAMSPDToolkit.Windows.Driver.Interfaces;
+-
+-#if !RELEASE_NDD
+-
+-using RAMSPDToolkit.Windows.Driver.Implementations.PawnIO;
+-using RAMSPDToolkit.Windows.Driver.Implementations.WinRing0;
+-
+-#endif
+
+ namespace RAMSPDToolkit.Windows.Driver
+ {
+@@ -58,60 +51,23 @@
+
+         #region Public
+
+-#if RELEASE_NDD
+         /// <summary>
+         /// Loads specified <see cref="Driver"/>.
+         /// </summary>
+         /// <returns>Returns boolean value whether loading driver was successful.</returns>
+         public static bool LoadDriver()
+         {
+-#else
+-        /// <summary>
+-        /// Loads specified <see cref="Driver"/>.
+-        /// </summary>
+-        /// <param name="driverImplementation">If this parameter is null: it will determine implementation based on assigned instance to <see cref="Driver"/> and its used interface (<see cref="IWinRing0Driver"/>; <see cref="IPawnIODriver"/>; <see cref="IGenericDriver"/>).<br/>
+-        /// If this parameter is NOT null: it will load an internal implementation based on which you have specified. <see cref="DriverImplementation.Custom"/> is invalid here.
+-        /// </param>
+-        /// <returns>Returns boolean value whether loading driver was successful.</returns>
+-        public static bool LoadDriver(DriverImplementation? driverImplementation = null)
+-        {
+-            //Internal implementation
+-            if (driverImplementation != null)
++            if (Driver is IPawnIODriver)
+             {
+-                switch (driverImplementation.Value)
+-                {
+-                    case DriverImplementation.WinRing0:
+-                        Driver = new OLS();
+-                        break;
+-                    case DriverImplementation.PawnIO:
+-                        Driver = new PawnIO();
+-                        break;
+-                    default:
+-                        return false;
+-                }
+-
+-                DriverImplementation = driverImplementation.Value;
++                DriverImplementation = DriverImplementation.PawnIO;
++            }
++            else if (Driver is IGenericDriver)
++            {
++                DriverImplementation = DriverImplementation.Custom;
+             }
+             else
+-#endif
+             {
+-                //External implementation
+-                if (Driver is IWinRing0Driver)
+-                {
+-                    DriverImplementation = DriverImplementation.WinRing0;
+-                }
+-                else if (Driver is IPawnIODriver)
+-                {
+-                    DriverImplementation = DriverImplementation.PawnIO;
+-                }
+-                else if (Driver is IGenericDriver)
+-                {
+-                    DriverImplementation = DriverImplementation.Custom;
+-                }
+-                else
+-                {
+-                    return false;
+-                }
++                return false;
+             }
+
+             return Driver.Load();
+@@ -127,30 +83,5 @@
+         }
+
+         #endregion
+-
+-        #region Private
+-
+-#if !RELEASE_NDD
+-        static void Dummy()
+-        {
+-            //Used as static assert
+-            Dummy_Check_WinRing0<OLS   >();
+-            Dummy_Check_PawnIO  <PawnIO>();
+-        }
+-
+-        static void Dummy_Check_WinRing0<TWinRing0>()
+-            where TWinRing0 : IWinRing0Driver
+-        {
+-            //Empty
+-        }
+-
+-        static void Dummy_Check_PawnIO<TPawnIO>()
+-            where TPawnIO : IPawnIODriver
+-        {
+-            //Empty
+-        }
+-#endif
+-
+-        #endregion
+     }
+ }
+--- a/ramspdtoolkit/Windows/Driver/Implementations/DriverImplementation.cs
++++ b/ramspdtoolkit/Windows/Driver/Implementations/DriverImplementation.cs
+@@ -28,13 +28,8 @@
+         Custom,
+
+         /// <summary>
+-        /// WinRing0 / OLS driver.
+-        /// </summary>
+-        WinRing0,
+-
+-        /// <summary>
+         /// PawnIO driver.
+         /// </summary>
+-        PawnIO,
++        PawnIO = 3,
+     }
+ }

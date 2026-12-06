@@ -1,12 +1,43 @@
 @import "tailwindcss";
 
-@theme {
-  --color-canvas: #0b0e14;
-  --color-panel: #121721;
-  --color-muted: #aab6c8;
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-panel: var(--bg-card);
+  --color-surface: var(--bg-card-hover);
+  --color-muted: var(--text-muted);
+  --color-cool: #38bdf8;
+  --color-normal: #34d399;
+  --color-warm: #f59e0b;
+  --color-critical: #f43f5e;
 }
 
 :root {
   color-scheme: dark;
   font-variant-numeric: tabular-nums;
+  --bg-canvas: #0B0E14;
+  --bg-rail: #0C1017;
+  --bg-card: #121721;
+  --bg-card-hover: #181F2C;
+  --bg-glow: #141B26;
+  --bg-inset: #0C111A;
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-hover: rgba(255, 255, 255, 0.13);
+  --border-top-edge: #19212E;
+  --text-primary: #F1F5F9;
+  --text-secondary: #C7D0DC;
+  --text-muted: #8B98AD;
+  --text-caption: #6B798E;
+  --sky: #6CB8D8;
+  --sky-fill: rgba(28, 63, 82, 0.45);
+  --emerald: #56C596;
+  --emerald-fill: rgba(30, 74, 56, 0.45);
+  --amber: #E8A84C;
+  --rose: #E46374;
+  --track: #2A3544;
+  --donut-free: #151E2B;
+  --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace;
+  --radius-card: 10px;
+  --radius-pill: 8px;
+  --radius-sm: 6px;
 }

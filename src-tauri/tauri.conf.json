@@ -23,7 +23,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
     "externalBin": ["binaries/lhm-bridge", "binaries/PresentMon"],
     "icon": [
       "icons/32x32.png",
