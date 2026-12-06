@@ -1,6 +1,6 @@
 [package]
 name = "privastica"
-version = "0.2.0"
+version = "0.3.0"
 description = "Windows system monitor"
 edition = "2024"
 rust-version = "1.88"
@@ -26,7 +26,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 sysinfo = "0.38"
-jwalk = "0.8"
 rayon = "1"
 
 [target.'cfg(windows)'.dependencies]
