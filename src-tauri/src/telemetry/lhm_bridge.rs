@@ -134,8 +134,23 @@ impl WireSensor {
 }
 
 fn parse_line(line: &[u8]) -> Option<LhmSnapshot> {
-    let frame: Frame = serde_json::from_slice(line).ok()?;
+    let frame: Frame = match serde_json::from_slice(line) {
+        Ok(frame) => frame,
+        Err(error) => {
+            eprintln!(
+                "Hardware sidecar frame failed to deserialize ({} bytes): {error}",
+                line.len()
+            );
+            return None;
+        }
+    };
     if !frame.status.ok || frame.status.sensor_count != frame.sensors.len() {
+        eprintln!(
+            "Hardware sidecar frame rejected: ok={}, sensor_count={}, actual={}",
+            frame.status.ok,
+            frame.status.sensor_count,
+            frame.sensors.len()
+        );
         return None;
     }
 
@@ -143,6 +158,10 @@ fn parse_line(line: &[u8]) -> Option<LhmSnapshot> {
     let mut gpus = BTreeMap::<&str, Vec<&WireSensor>>::new();
     for sensor in &frame.sensors {
         if !sensor.value.is_finite() {
+            eprintln!(
+                "Hardware sidecar frame rejected: non-finite value for sensor {}",
+                sensor.id
+            );
             return None;
         }
         if sensor.hardware_group.eq_ignore_ascii_case("CPU") {
@@ -393,7 +412,15 @@ mod process {
         }));
         let desired = sampling.clone();
         tauri::async_runtime::spawn(async move {
-            for delay in [0, 1, 3, 10, 10, 10] {
+            const FAST_BACKOFF_SECS: [u64; 4] = [0, 1, 3, 10];
+            const STEADY_RETRY_SECS: u64 = 30;
+            let mut attempt = 0usize;
+            loop {
+                let delay = FAST_BACKOFF_SECS
+                    .get(attempt)
+                    .copied()
+                    .unwrap_or(STEADY_RETRY_SECS);
+                attempt = attempt.saturating_add(1);
                 tokio::select! {
                     biased;
                     _ = stopped.changed() => return,
@@ -401,7 +428,7 @@ mod process {
                 }
 
                 let (mut events, mut child) = match crate::telemetry::sidecar(&app, "lhm-bridge")
-                    .and_then(|command| command.env("DOTNET_GCHeapHardLimit", "0x2400000").spawn())
+                    .and_then(|command| command.spawn())
                 {
                     Ok(process) => process,
                     Err(error) => {
@@ -417,6 +444,7 @@ mod process {
                 }
 
                 if !sync_sampling(&desired, &mut pending, &mut child) {
+                    eprintln!("Could not send initial sampling configuration to the hardware sidecar.");
                     let _ = child.kill();
                     continue;
                 }
@@ -448,6 +476,7 @@ mod process {
                     match event {
                         Some(CommandEvent::Stdout(bytes)) => {
                             if let Some(snapshot) = parse_line(&bytes) {
+                                attempt = 0;
                                 store.update(snapshot);
                             }
                         }

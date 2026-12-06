@@ -114,20 +114,20 @@ function CpuSection() {
           </>
         }>
         <h3 className="card-title">Utilization</h3>
-        <UPlotAreaChart label="CPU utilization history" series={utilization} unit="%" range={[0, 100]} height={140} />
+        <UPlotAreaChart label="CPU utilization history" series={utilization} unit="%" range={[0, 100]} height={148} />
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-3">
           <h3 className="card-title">{chart}</h3>
           <select className={select} aria-label="CPU history metric" value={chart} onChange={(event) => setChart(event.target.value as CpuChart)}>
             {Object.keys(cpuCharts).map((name) => <option key={name}>{name}</option>)}
           </select>
         </div>
-        <UPlotAreaChart label={`CPU ${chart.toLowerCase()} history`} unit={unit} series={secondarySeries} height={140} />
+        <UPlotAreaChart label={`CPU ${chart.toLowerCase()} history`} unit={unit} series={secondarySeries} height={148} />
       </MetricCard>
 
       <MetricCard title="Core utilization" subtitle="Individual readings reported by the CPU"
         status={cpu?.coreUsagesPct.length ? <span className="num">{formatCount(cpu.coreUsagesPct.length)} readings</span> : undefined} className="span-5">
         {cpu?.coreUsagesPct.length ? (
-          <ul aria-label="Per-core CPU utilization" className="grid grid-cols-[repeat(auto-fit,minmax(64px,1fr))] gap-2">
+          <ul aria-label="Per-core CPU utilization" className="grid grid-cols-[repeat(auto-fit,minmax(76px,1fr))] gap-2">
             {cpu.coreUsagesPct.map((usage, index) => {
               const background = usage >= 90 ? "var(--rose)" : usage >= 75 ? "var(--amber)" : "var(--sky)";
               return (

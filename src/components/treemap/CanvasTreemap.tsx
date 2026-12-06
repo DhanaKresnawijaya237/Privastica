@@ -25,6 +25,7 @@ interface Props {
   searchMatchIds: ReadonlySet<number> | null;
   depthMode: DepthMode;
   driveBytes: number;
+  compact?: boolean;
   getPath: (node: StorageNode) => string | null;
   onSelect: (node: StorageNode | null) => void;
   onToggleSelect: (node: StorageNode) => void;
@@ -316,6 +317,7 @@ export function CanvasTreemap({
   searchMatchIds,
   depthMode,
   driveBytes,
+  compact = false,
   getPath,
   onSelect,
   onToggleSelect,
@@ -549,7 +551,7 @@ export function CanvasTreemap({
   const tooltipNode = pointerHover && targetRects.includes(pointerHover.rect) ? pointerHover.rect.node : null;
 
   return (
-    <div ref={containerRef} className="relative min-h-[260px] flex-1 overflow-hidden rounded-lg bg-[var(--bg-inset)]">
+    <div ref={containerRef} className={`relative ${compact ? "min-h-[180px]" : "min-h-[240px]"} flex-1 overflow-hidden rounded-lg bg-[var(--bg-inset)]`}>
       <canvas
         ref={canvasRef}
         width={bitmapWidth}
@@ -597,7 +599,7 @@ export function CanvasTreemap({
           role="tooltip"
           className="pointer-events-none absolute z-20 w-max max-w-[min(310px,calc(100%_-_16px))] space-y-1 rounded-md border border-[var(--border-hover)] bg-[rgba(11,15,23,0.95)] px-2.5 py-2 text-xs shadow-xl backdrop-blur-md"
           style={{
-            left: Math.max(8, Math.min(pointerHover.x + 14, width - 318)),
+            left: Math.max(8, Math.min(pointerHover.x + 14, Math.max(8, width - 318))),
             top: pointerHover.y > height - 156 ? undefined : pointerHover.y + 14,
             bottom: pointerHover.y > height - 156 ? height - pointerHover.y + 12 : undefined,
           }}

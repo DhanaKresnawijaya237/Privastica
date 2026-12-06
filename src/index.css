@@ -256,7 +256,8 @@ html, body {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 14px;
-  max-width: 1440px;
+  max-width: 1600px;
+  margin-inline: auto;
   width: 100%;
 }
 
@@ -825,8 +826,9 @@ html, body {
 }
 
 .capability-banner {
-  margin: 10px 24px 0;
-  max-width: 1392px;
+  margin: 10px auto 0;
+  width: calc(100% - 48px);
+  max-width: 1552px;
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
   background: var(--bg-card);
@@ -872,6 +874,9 @@ html, body {
   justify-content: flex-start;
   overflow: hidden;
 }
+.main:has(.capability-banner) .sensors-shell {
+  height: calc(100vh - 156px);
+}
 .app-shell.rail-collapsed { grid-template-columns: 64px 1fr; }
 .rail-collapsed :is(.brand-name, .nav-btn span, .rail-summary) { display: none; }
 .rail-collapsed .brand { justify-content: center; padding: 4px 0 16px; }
@@ -901,7 +906,7 @@ html, body {
   .span-4 { grid-column: span 12; }
   .content { padding: 14px; }
   .topbar { padding: 0 14px; }
-  .capability-banner { margin-inline: 14px; }
+  .capability-banner { width: calc(100% - 28px); margin: 10px auto 0; }
 }
 
 @media (max-width: 540px) {

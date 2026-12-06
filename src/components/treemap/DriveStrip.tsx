@@ -63,6 +63,7 @@ export function DriveStrip({
   onCancel,
 }: Props) {
   const disks = useDiskTelemetry();
+  const validDrives = drives.filter((drive) => Boolean(drive.mountPoint?.trim()) && drive.totalBytes > 0);
   const isScanning = scanStatus === "scanning" || Boolean(activeScanDrive);
   const selectedSummary = selectedDrive ? scannedDrives[selectedDrive] : undefined;
 
@@ -76,7 +77,7 @@ export function DriveStrip({
       <div className="flex flex-wrap items-center gap-2">
         {compact ? (
           <div className="storage-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5" role="group" aria-label="Select drive">
-            {drives.map((drive) => {
+            {validDrives.map((drive) => {
               const disk = findDisk(drive);
               const selected = drive.mountPoint === selectedDrive;
               const summary = scannedDrives[drive.mountPoint];
@@ -90,37 +91,37 @@ export function DriveStrip({
 
               return (
                 <button
-                  key={drive.mountPoint}
+                  key={drive.mountPoint || drive.id}
                   type="button"
                   aria-pressed={selected}
                   onClick={() => onSelect(drive.mountPoint)}
                   title={`${drive.model} (${drive.fileSystem}) · ${formatBytes(used)} / ${formatBytes(drive.totalBytes)} used`}
-                  className="flex h-9 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-panel px-2.5 text-left transition-colors hover:border-[var(--border-hover)] hover:bg-surface aria-pressed:border-[var(--sky)] aria-pressed:bg-[var(--bg-card-hover)]"
+                  className="flex h-10 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-panel px-2.5 text-left transition-colors hover:border-[var(--border-hover)] hover:bg-surface aria-pressed:border-[var(--sky)] aria-pressed:bg-[var(--bg-card-hover)]"
                 >
                   <span
                     className="size-2 shrink-0 rounded-full"
                     style={{ backgroundColor: smartDotColor[drive.smartStatus] }}
                     title={`SMART: ${drive.smartStatus}`}
                   />
-                  <span className="num text-[13px] font-semibold text-[var(--text-primary)]">{drive.mountPoint}</span>
-                  <span className="flex w-16 flex-col gap-0.5">
+                  <span className="num shrink-0 text-[13px] font-semibold text-[var(--text-primary)]">{drive.mountPoint}</span>
+                  <span className="flex min-w-[96px] flex-col gap-1">
                     <span className="bar-track block h-1"><span className="bar-fill bar-sky block" style={{ width: `${pct}%` }} /></span>
-                    <span className="num text-[10px] leading-none text-[var(--emerald)]">{formatBytes(free)} free</span>
+                    <span className="num whitespace-nowrap text-[10.5px] leading-none text-[var(--emerald)]">{formatBytes(free)} free</span>
                   </span>
                   {rwLabel && (
-                    <span className="num hidden text-[11px] text-muted xl:inline">{rwLabel}</span>
+                    <span className="num hidden shrink-0 whitespace-nowrap text-[11px] text-muted xl:inline">{rwLabel}</span>
                   )}
                   {disk?.tempC != null && (
-                    <span className="num hidden text-[11px] text-muted 2xl:inline">{Math.round(disk.tempC)}°C</span>
+                    <span className="num hidden shrink-0 whitespace-nowrap text-[11px] text-muted 2xl:inline">{Math.round(disk.tempC)}°C</span>
                   )}
                   {activeScanDrive === drive.mountPoint ? (
-                    <span className="status-tag status-sky text-[10.5px]">Scanning…</span>
+                    <span className="status-tag status-sky shrink-0 text-[10.5px]">Scanning…</span>
                   ) : badge ? (
-                    <span className={`status-tag ${badge.tone} text-[10.5px]`} title={summary?.fallbackReason}>
+                    <span className={`status-tag ${badge.tone} shrink-0 text-[10.5px]`} title={summary?.fallbackReason}>
                       {badge.label}
                     </span>
                   ) : (
-                    <span className="text-[10.5px] text-[var(--text-caption)]">Not scanned</span>
+                    <span className="shrink-0 whitespace-nowrap text-[10.5px] text-[var(--text-caption)]">Not scanned</span>
                   )}
                 </button>
               );
@@ -168,7 +169,7 @@ export function DriveStrip({
               )}
             </>
           )}
-          {drives.length > 0 && (
+          {validDrives.length > 0 && (
             <button
               type="button"
               onClick={onToggleCompact}
@@ -182,9 +183,9 @@ export function DriveStrip({
         </div>
       </div>
 
-      {!compact && drives.length > 0 && (
+      {!compact && validDrives.length > 0 && (
         <div className="storage-scroll flex gap-2.5 overflow-x-auto pb-1" role="group" aria-label="Select drive">
-          {drives.map((drive) => {
+          {validDrives.map((drive) => {
             const disk = findDisk(drive);
             const selected = drive.mountPoint === selectedDrive;
             const summary = scannedDrives[drive.mountPoint];
@@ -195,7 +196,7 @@ export function DriveStrip({
 
             return (
               <button
-                key={drive.mountPoint}
+                key={drive.mountPoint || drive.id}
                 type="button"
                 aria-pressed={selected}
                 onClick={() => onSelect(drive.mountPoint)}

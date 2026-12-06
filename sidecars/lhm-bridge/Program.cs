@@ -48,7 +48,7 @@ internal static class Program
             var paused = false;
             var fullHardwareOpen = false;
 
-            var lastSample = Stopwatch.GetTimestamp();
+            long? lastSample = null;
             var commandPending = commands.Reader.WaitToReadAsync(shutdown.Token).AsTask();
             while (!shutdown.IsCancellationRequested)
             {
@@ -72,15 +72,18 @@ internal static class Program
 
                 var tray = mode == Mode.Tray;
                 var period = TimeSpan.FromMilliseconds(tray ? 3000 : interval);
-                var remaining = period - Stopwatch.GetElapsedTime(lastSample);
-                // Publish promptly when an active consumer appears or polling resumes.
-                if (remaining > TimeSpan.Zero && !wasPaused && (tray || previousMode == mode))
+                // Publish immediately on startup, when an active consumer appears, or when polling resumes.
+                if (lastSample is { } previousSample && !wasPaused && (tray || previousMode == mode))
                 {
-                    using var delay = new CancellationTokenSource();
-                    if (await Task.WhenAny(commandPending, Task.Delay(remaining, delay.Token)) == commandPending)
+                    var remaining = period - Stopwatch.GetElapsedTime(previousSample);
+                    if (remaining > TimeSpan.Zero)
                     {
-                        delay.Cancel();
-                        continue;
+                        using var delay = new CancellationTokenSource();
+                        if (await Task.WhenAny(commandPending, Task.Delay(remaining, delay.Token)) == commandPending)
+                        {
+                            delay.Cancel();
+                            continue;
+                        }
                     }
                 }
                 shutdown.Token.ThrowIfCancellationRequested();
@@ -88,10 +91,10 @@ internal static class Program
 
                 if (!tray && !fullHardwareOpen)
                 {
-                    computer.IsMemoryEnabled = true;
-                    computer.IsMotherboardEnabled = true;
-                    computer.IsControllerEnabled = true;
-                    computer.IsStorageEnabled = true;
+                    EnableSubsystem("Memory", () => computer.IsMemoryEnabled = true);
+                    EnableSubsystem("Motherboard", () => computer.IsMotherboardEnabled = true);
+                    EnableSubsystem("Controller", () => computer.IsControllerEnabled = true);
+                    EnableSubsystem("Storage", () => computer.IsStorageEnabled = true);
                     fullHardwareOpen = true;
                 }
                 visitor.Sample(computer, tray);
@@ -119,6 +122,18 @@ internal static class Program
         }
 
         return 0;
+    }
+
+    private static void EnableSubsystem(string name, Action enable)
+    {
+        try
+        {
+            enable();
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Failed to enable {name} hardware monitoring: {error.Message}");
+        }
     }
 
     private static void WriteFrame(Utf8JsonWriter json, UpdateVisitor visitor, bool tray, bool isAdmin, bool pawnIoInstalled)
@@ -300,7 +315,15 @@ internal sealed class UpdateVisitor : IVisitor
             return;
         }
 
-        hardware.Update();
+        try
+        {
+            hardware.Update();
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Failed to update {hardware.HardwareType} ({hardware.Name}): {error.Message}");
+            return;
+        }
         var readings = storage ? StorageSensors : Sensors;
         foreach (var sensor in hardware.Sensors)
         {
@@ -333,17 +356,24 @@ internal sealed class UpdateVisitor : IVisitor
 
         if (hardware is StorageDevice drive)
         {
-            var disk = drive.Storage;
-            var smart = disk.Smart;
-            var status = smart.DiskStatus switch
+            try
             {
-                DiskStatus.Good => "Healthy",
-                DiskStatus.Caution => "Warning",
-                DiskStatus.Bad => "Critical",
-                _ => "Unknown",
-            };
-            SmartDrives.Add(new(drive.Name, disk.DriveNumber >= 0 ? $"PhysicalDrive{disk.DriveNumber}" : null,
-                smart.Temperature, smart.Life is >= 0 and <= 100 ? smart.Life : null, status));
+                var disk = drive.Storage;
+                var smart = disk.Smart;
+                var status = smart.DiskStatus switch
+                {
+                    DiskStatus.Good => "Healthy",
+                    DiskStatus.Caution => "Warning",
+                    DiskStatus.Bad => "Critical",
+                    _ => "Unknown",
+                };
+                SmartDrives.Add(new(drive.Name, disk.DriveNumber >= 0 ? $"PhysicalDrive{disk.DriveNumber}" : null,
+                    smart.Temperature, smart.Life is >= 0 and <= 100 ? smart.Life : null, status));
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"Failed to read SMART data for {drive.Name}: {error.Message}");
+            }
         }
 
         foreach (var child in hardware.SubHardware)

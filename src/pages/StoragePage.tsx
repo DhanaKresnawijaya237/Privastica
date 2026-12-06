@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { BloatRadarStrip } from "../components/treemap/BloatRadarStrip";
+import { BloatRadarStrip, bloatPresetLabels } from "../components/treemap/BloatRadarStrip";
 import { BreadcrumbBar } from "../components/treemap/BreadcrumbBar";
 import { CanvasTreemap } from "../components/treemap/CanvasTreemap";
 import { ContextMenu, type ContextMenuState } from "../components/treemap/ContextMenu";
@@ -108,13 +108,36 @@ export default function StoragePage() {
   const [recycleError, setRecycleError] = useState("");
 
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [mainPaneWidth, setMainPaneWidth] = useState(960);
   const stageRef = useRef<HTMLDivElement>(null);
+  const mainContentRef = useRef<HTMLDivElement>(null);
   const recyclingRef = useRef(false);
 
-  // Auto-select first drive if none selected
+  // Track main stage width so Split view switches to side-by-side >= 920px and stacked < 920px
   useEffect(() => {
-    if (!selectedDrive && drives[0]) {
-      selectDrive(drives[0].mountPoint);
+    const el = mainContentRef.current;
+    if (!el) return;
+    const update = () => {
+      const next = Math.round(el.clientWidth);
+      if (next > 0) setMainPaneWidth((prev) => (Math.abs(prev - next) >= 4 ? next : prev));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [subtree !== null, inspectorCollapsed]);
+
+  // Clear local inspector sub-state whenever navigation/grouping/filter changes
+  useEffect(() => {
+    setContentsId(null);
+    setSmallGroupItems(null);
+  }, [subtree?.rootId, groupBy, filterPreset]);
+
+  // Auto-select first valid drive if none selected
+  useEffect(() => {
+    const validDrives = drives.filter((d) => Boolean(d.mountPoint?.trim()) && d.totalBytes > 0);
+    if (!selectedDrive && validDrives[0]) {
+      selectDrive(validDrives[0].mountPoint);
     }
   }, [drives, selectDrive, selectedDrive]);
 
@@ -164,20 +187,36 @@ export default function StoragePage() {
     };
   }, [query, selectedDrive, subtree, breadcrumb]);
 
-  // Build set of node IDs matching deep search (including visible ancestors so parent folders stay lit)
+  // Build set of node IDs matching deep search (including visible ancestors & Group-By buckets)
   const searchMatchIds = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
     if (!trimmed) return null;
     const set = new Set<number>();
+
+    if (subtree) {
+      // Always match visible nodes directly by name (essential for Group-By synthetic buckets)
+      for (const n of subtree.nodes) {
+        if (n.id !== subtree.rootId && n.name.toLowerCase().includes(trimmed)) {
+          set.add(n.id);
+        }
+      }
+    }
+
+    const hitCategories = new Set<string>();
+    const hitExtensions = new Set<string>();
     for (const hit of searchHits) {
       set.add(hit.node.id);
+      hitCategories.add(hit.node.category);
+      const dot = hit.node.name.lastIndexOf(".");
+      if (!hit.node.isDir && dot > 0) {
+        hitExtensions.add(hit.node.name.slice(dot).toLowerCase());
+      }
       let cur = nodes.get(hit.node.id);
       while (cur && cur.parentId !== null) {
         set.add(cur.parentId);
         cur = nodes.get(cur.parentId);
       }
-      // Also highlight top-level folders whose path prefix contains a hit
-      if (subtree) {
+      if (subtree && groupBy === "folders") {
         const hitLower = hit.path.toLowerCase();
         for (const n of subtree.nodes) {
           if (n.id === subtree.rootId) continue;
@@ -188,8 +227,21 @@ export default function StoragePage() {
         }
       }
     }
+
+    // Highlight relevant buckets in Group-By modes when search hits exist
+    if (subtree && groupBy !== "folders" && searchHits.length > 0) {
+      for (const n of subtree.nodes) {
+        if (n.id === subtree.rootId) continue;
+        if (groupBy === "category" && hitCategories.has(n.category)) {
+          set.add(n.id);
+        } else if (groupBy === "extension" && hitExtensions.has(n.name.toLowerCase())) {
+          set.add(n.id);
+        }
+      }
+    }
+
     return set;
-  }, [query, searchHits, nodes, subtree, getPath]);
+  }, [query, searchHits, nodes, subtree, getPath, groupBy]);
 
   // On-demand ranked breakdown when clicking an "Other / Small files" tile
   useEffect(() => {
@@ -376,6 +428,11 @@ export default function StoragePage() {
 
   function handleSelectBloatVisible() {
     if (!root || !selectedDrive) return;
+    if (groupBy !== "folders") {
+      setGroupBy("folders");
+      setNotice("Switched to Folders view — click \"Select visible for cleanup\" to pick items.");
+      return;
+    }
     const candidates: StorageNode[] = [];
     for (const id of root.childrenIds) {
       const child = nodes.get(id);
@@ -396,6 +453,8 @@ export default function StoragePage() {
     if (candidates.length > 0) {
       setSelectedIds(candidates.map((c) => c.id), candidates[0]);
       setNotice(`Selected ${candidates.length} reclaimable ${candidates.length === 1 ? "item" : "items"} for review.`);
+    } else {
+      setNotice("No directly recyclable items are visible here. Drill into a non-system folder or return to the drive root.");
     }
   }
 
@@ -502,17 +561,57 @@ export default function StoragePage() {
               onSelectTopItems={handleSelectBloatVisible}
             />
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 p-2.5">
-              {root.childrenIds.length === 0 ? (
-                <div className="grid flex-1 place-items-center rounded-lg bg-[var(--bg-inset)] p-6 text-sm text-muted">
-                  {filterPreset !== "all"
-                    ? "No items match this Bloat Radar filter in this folder."
-                    : "This folder is empty."}
+            <div
+              ref={mainContentRef}
+              className={`flex min-h-0 flex-1 gap-2 p-2.5 ${
+                viewMode === "split" && mainPaneWidth >= 920 ? "flex-row" : "flex-col"
+              }`}
+            >
+              {root.childrenIds.length === 0 || root.childrenIds.every((id) => excludedIds.includes(id)) ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-lg bg-[var(--bg-inset)] p-6 text-center text-sm text-muted">
+                  <p>
+                    {root.childrenIds.length > 0
+                      ? "All items in this view are temporarily hidden."
+                      : filterPreset !== "all"
+                        ? `No ${bloatPresetLabels[filterPreset]} items found inside ${root.name}.`
+                        : "This folder is empty."}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {root.childrenIds.length > 0 && excludedIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearExcluded}
+                        className="h-8 cursor-pointer rounded-md border border-[var(--amber)] bg-[rgba(232,168,76,0.14)] px-3 text-xs font-medium text-[var(--amber)] hover:bg-[rgba(232,168,76,0.22)]"
+                      >
+                        Restore hidden items
+                      </button>
+                    )}
+                    {filterPreset !== "all" && breadcrumb.length > 1 && selectedDrive && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => openFolder(breadcrumb[0].id)}
+                        className="h-8 cursor-pointer rounded-md border border-[var(--sky)] bg-[var(--sky-fill)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-surface"
+                      >
+                        Show all {bloatPresetLabels[filterPreset]} on {selectedDrive}
+                      </button>
+                    )}
+                    {filterPreset !== "all" && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setFilterPreset("all")}
+                        className="h-8 cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 text-xs text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        Clear filter
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <>
                   {(viewMode === "treemap" || viewMode === "split") && (
-                    <div className={`flex min-h-0 flex-col ${viewMode === "split" ? "flex-[3]" : "flex-1"}`}>
+                    <div className={`flex min-h-0 min-w-0 flex-col ${viewMode === "split" ? "flex-[3]" : "flex-1"}`}>
                       <CanvasTreemap
                         root={root}
                         nodes={nodes}
@@ -524,6 +623,7 @@ export default function StoragePage() {
                         searchMatchIds={searchMatchIds}
                         depthMode={depthMode}
                         driveBytes={subtree.totalDriveBytes}
+                        compact={viewMode === "split"}
                         getPath={getPath}
                         onSelect={(node) => {
                           selectNode(node);
@@ -546,7 +646,7 @@ export default function StoragePage() {
                   )}
 
                   {(viewMode === "list" || viewMode === "split") && (
-                    <div className={`flex min-h-0 flex-col ${viewMode === "split" ? "flex-[2]" : "flex-1"}`}>
+                    <div className={`flex min-h-0 min-w-0 flex-col ${viewMode === "split" ? "flex-[2]" : "flex-1"}`}>
                       <RankedListView
                         root={root}
                         nodes={nodes}
@@ -556,6 +656,7 @@ export default function StoragePage() {
                         category={categoryFilter}
                         query={normalizedQuery}
                         searchMatchIds={searchMatchIds}
+                        compact={viewMode === "split"}
                         onSelect={(node) => {
                           selectNode(node);
                           setContentsId(null);

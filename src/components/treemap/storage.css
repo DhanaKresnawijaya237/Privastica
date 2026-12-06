@@ -4,9 +4,13 @@
   display: flex;
   flex-direction: column;
   height: calc(100vh - 104px);
-  min-height: 540px;
+  min-height: 460px;
   gap: 10px;
   min-width: 0;
+}
+
+.main:has(.capability-banner) .storage-workspace {
+  height: calc(100vh - 150px);
 }
 
 .storage-stage {

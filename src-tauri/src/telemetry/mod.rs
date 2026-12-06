@@ -226,9 +226,16 @@ impl Telemetry {
     }
 
     pub fn set_active_view(&self, route: String) {
-        let mut active = self.shared.active_route.write().unwrap();
-        if *active != route {
-            *active = route;
+        let changed = {
+            let mut active = self.shared.active_route.write().unwrap();
+            if *active != route {
+                *active = route;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
             self.visibility_or_view_changed();
         }
     }
@@ -370,7 +377,7 @@ impl Shared {
 
     fn with_lhm<T>(&self, read: impl FnOnce(&LhmSnapshot) -> T) -> Option<T> {
         let max_age =
-            Duration::from_millis((2 * self.interval_ms.load(Ordering::Relaxed)).max(6500));
+            Duration::from_millis((3 * self.interval_ms.load(Ordering::Relaxed)).max(12_000));
         self.lhm.with_snapshot(max_age, read)
     }
 

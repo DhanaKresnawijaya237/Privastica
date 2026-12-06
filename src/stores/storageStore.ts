@@ -85,6 +85,13 @@ interface StorageState {
 let scanToken = 0;
 let subtreeRequestToken = 0;
 
+function lastRealRootId(state: StorageState): number {
+  for (let i = state.breadcrumb.length - 1; i >= 0; i--) {
+    if (state.breadcrumb[i].id < SYNTHETIC_START) return state.breadcrumb[i].id;
+  }
+  return state.subtree?.rootId ?? 0;
+}
+
 function depthForQuery(depthMode: DepthMode): number {
   return depthMode === "auto" ? 3 : depthMode;
 }
@@ -325,10 +332,16 @@ export const useStorageStore = create<StorageState>((set, get) => ({
   setGroupBy: (groupBy) => {
     const state = get();
     if (state.groupBy === groupBy) return;
-    set({ groupBy, excludedIds: [] });
+    set({
+      groupBy,
+      excludedIds: [],
+      categoryFilter: null,
+      selectedNode: null,
+      selectedIds: [],
+      hoveredNodeId: null,
+    });
     if (state.selectedDrive && state.subtree) {
-      const realRoot = state.breadcrumb[0]?.id ?? state.subtree.rootId;
-      const targetId = state.subtree.rootId >= SYNTHETIC_START ? realRoot : state.subtree.rootId;
+      const targetId = state.subtree.rootId >= SYNTHETIC_START ? lastRealRootId(state) : state.subtree.rootId;
       void get().loadSubtree(state.selectedDrive, targetId, { groupBy });
     }
   },
@@ -336,10 +349,16 @@ export const useStorageStore = create<StorageState>((set, get) => ({
   setFilterPreset: (filterPreset) => {
     const state = get();
     if (state.filterPreset === filterPreset) return;
-    set({ filterPreset, excludedIds: [], categoryFilter: null });
+    set({
+      filterPreset,
+      excludedIds: [],
+      categoryFilter: null,
+      selectedNode: null,
+      selectedIds: [],
+      hoveredNodeId: null,
+    });
     if (state.selectedDrive && state.subtree) {
-      const realRoot = state.breadcrumb[0]?.id ?? state.subtree.rootId;
-      const targetId = state.subtree.rootId >= SYNTHETIC_START ? realRoot : state.subtree.rootId;
+      const targetId = state.subtree.rootId >= SYNTHETIC_START ? lastRealRootId(state) : state.subtree.rootId;
       void get().loadSubtree(state.selectedDrive, targetId, { filterPreset });
     }
   },

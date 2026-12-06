@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Check, File, Folder, Layers } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FileCategory, StorageNode } from "../../contracts/storage";
 import { categories, formatAge, formatBytes, formatCount, formatShare, isSmallFilesGroup } from "./colors";
 
@@ -15,6 +15,7 @@ interface Props {
   category: FileCategory | null;
   query: string;
   searchMatchIds: ReadonlySet<number> | null;
+  compact?: boolean;
   onSelect: (node: StorageNode) => void;
   onToggleSelect: (node: StorageNode) => void;
   onHover: (id: number | null) => void;
@@ -31,15 +32,39 @@ export function RankedListView({
   category,
   query,
   searchMatchIds,
+  compact = false,
   onSelect,
   onToggleSelect,
   onHover,
   onOpen,
   onContextMenu,
 }: Props) {
+  const hostRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [sortKey, setSortKey] = useState<SortKey>("size");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [paneWidth, setPaneWidth] = useState(720);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const update = () => {
+      const next = Math.round(el.clientWidth);
+      if (next > 0) setPaneWidth((prev) => (Math.abs(prev - next) >= 4 ? next : prev));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const showExtendedCols = paneWidth >= 620;
+  const showFilesCol = paneWidth >= 460;
+  const gridColsClass = showExtendedCols
+    ? "grid-cols-[28px_minmax(140px,1.8fr)_minmax(108px,1fr)_60px_64px_70px_76px]"
+    : showFilesCol
+      ? "grid-cols-[28px_minmax(130px,1.8fr)_minmax(96px,1fr)_58px_62px]"
+      : "grid-cols-[28px_minmax(110px,1.8fr)_minmax(86px,1fr)_54px]";
 
   const excludedSet = useMemo(() => new Set(excludedIds), [excludedIds]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -96,9 +121,12 @@ export function RankedListView({
       : null;
 
   return (
-    <div className="flex min-h-[200px] flex-1 flex-col overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)]">
+    <div
+      ref={hostRef}
+      className={`flex ${compact ? "min-h-[150px]" : "min-h-[200px]"} flex-1 flex-col overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)]`}
+    >
       <div
-        className="grid shrink-0 grid-cols-[28px_minmax(140px,1.8fr)_minmax(110px,1fr)_64px_68px_72px_76px] items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-muted"
+        className={`grid shrink-0 ${gridColsClass} items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-muted`}
         role="row"
       >
         <span aria-hidden="true" />
@@ -111,15 +139,21 @@ export function RankedListView({
         <button type="button" onClick={() => toggleSort("share")} className="flex cursor-pointer items-center justify-end gap-1 hover:text-[var(--text-primary)]">
           Share <SortIcon col="share" />
         </button>
-        <button type="button" onClick={() => toggleSort("files")} className="flex cursor-pointer items-center justify-end gap-1 hover:text-[var(--text-primary)]">
-          Files <SortIcon col="files" />
-        </button>
-        <button type="button" onClick={() => toggleSort("age")} className="flex cursor-pointer items-center justify-end gap-1 hover:text-[var(--text-primary)]">
-          Modified <SortIcon col="age" />
-        </button>
-        <button type="button" onClick={() => toggleSort("category")} className="flex cursor-pointer items-center justify-end gap-1 hover:text-[var(--text-primary)]">
-          Type <SortIcon col="category" />
-        </button>
+        {showFilesCol && (
+          <button type="button" onClick={() => toggleSort("files")} className="flex cursor-pointer items-center justify-end gap-1 hover:text-[var(--text-primary)]">
+            Files <SortIcon col="files" />
+          </button>
+        )}
+        {showExtendedCols && (
+          <>
+            <button type="button" onClick={() => toggleSort("age")} className="flex cursor-pointer items-center justify-end gap-1 hover:text-[var(--text-primary)]">
+              Modified <SortIcon col="age" />
+            </button>
+            <button type="button" onClick={() => toggleSort("category")} className="flex cursor-pointer items-center justify-end gap-1 hover:text-[var(--text-primary)]">
+              Type <SortIcon col="category" />
+            </button>
+          </>
+        )}
       </div>
 
       {rows.length === 0 ? (
@@ -161,7 +195,7 @@ export function RankedListView({
                     event.preventDefault();
                     onContextMenu(node, event.clientX, event.clientY);
                   }}
-                  className={`grid cursor-pointer grid-cols-[28px_minmax(140px,1.8fr)_minmax(110px,1fr)_64px_68px_72px_76px] items-center gap-2 border-b border-[rgba(255,255,255,0.03)] px-2.5 text-xs transition-colors ${
+                  className={`grid cursor-pointer ${gridColsClass} items-center gap-2 border-b border-[rgba(255,255,255,0.03)] px-2.5 text-xs transition-colors ${
                     isSelected
                       ? "bg-[var(--sky-fill)] text-[var(--text-primary)]"
                       : isHovered
@@ -187,7 +221,9 @@ export function RankedListView({
 
                   <span className="flex min-w-0 items-center gap-2">
                     <Icon size={14} className="shrink-0" style={{ color: cat.accent }} aria-hidden="true" />
-                    <span className="truncate font-medium" title={node.name}>{node.name}</span>
+                    <span className="truncate font-medium" title={`${node.name} · ${cat.label} · ${formatAge(node.modifiedUnix)}`}>
+                      {node.name}
+                    </span>
                   </span>
 
                   <span className="flex min-w-0 flex-col gap-0.5">
@@ -201,19 +237,25 @@ export function RankedListView({
                     {formatShare(node.sizeBytes, root.sizeBytes)}
                   </span>
 
-                  <span className="num text-right text-[11px] text-muted">
-                    {formatCount.format(node.fileCount)}
-                  </span>
-
-                  <span className="num text-right text-[11px] text-muted">
-                    {formatAge(node.modifiedUnix)}
-                  </span>
-
-                  <span className="text-right">
-                    <span className="status-tag text-[10px]" style={{ color: cat.accent }}>
-                      {cat.label}
+                  {showFilesCol && (
+                    <span className="num text-right text-[11px] text-muted">
+                      {formatCount.format(node.fileCount)}
                     </span>
-                  </span>
+                  )}
+
+                  {showExtendedCols && (
+                    <>
+                      <span className="num text-right text-[11px] text-muted">
+                        {formatAge(node.modifiedUnix)}
+                      </span>
+
+                      <span className="text-right">
+                        <span className="status-tag text-[10px]" style={{ color: cat.accent }}>
+                          {cat.label}
+                        </span>
+                      </span>
+                    </>
+                  )}
                 </div>
               );
             })}

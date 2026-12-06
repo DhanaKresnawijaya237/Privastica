@@ -177,128 +177,132 @@ export function StorageInspector({
   const displayed = groupContents ? children : children.slice(0, 15);
   const largest = children[0]?.sizeBytes || 1;
 
+  const hasContentsSection = contents.isDir || groupContents;
+
   return (
     <aside aria-label="Storage inspector" className="flex h-full min-h-0 flex-col p-3.5">
-      <div className="shrink-0 space-y-3">
-        <div className="flex items-center gap-2.5">
-          <span
-            className="grid size-8.5 shrink-0 place-items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)]"
-            style={{ color: details.accent }}
-          >
-            <Icon size={16} aria-hidden="true" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] text-muted">
-              {node.parentId === null ? "Drive" : group ? "Grouped small items" : node.isDir ? "Folder" : "File"}
-            </p>
-            <h2 className="wrap-anywhere text-[14px] leading-tight font-medium text-[var(--text-primary)]">{node.name}</h2>
+      <div className={`storage-scroll flex min-h-0 flex-col ${hasContentsSection ? "flex-1" : "overflow-y-auto"}`}>
+        <div className="shrink-0 space-y-2.5">
+          <div className="flex items-center gap-2.5">
+            <span
+              className="grid size-8.5 shrink-0 place-items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)]"
+              style={{ color: details.accent }}
+            >
+              <Icon size={16} aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] text-muted">
+                {node.parentId === null ? "Drive" : group ? "Grouped small items" : node.isDir ? "Folder" : "File"}
+              </p>
+              <h2 className="wrap-anywhere text-[14px] leading-tight font-medium text-[var(--text-primary)]">{node.name}</h2>
+            </div>
+            <span className="status-tag shrink-0 text-[10.5px]" style={{ color: details.accent }}>
+              {details.label}
+            </span>
           </div>
-          <span className="status-tag shrink-0 text-[10.5px]" style={{ color: details.accent }}>
-            {details.label}
-          </span>
+
+          {path && (
+            <div className="flex items-start gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2">
+              <p className="num min-w-0 flex-1 wrap-anywhere text-[11px] text-[var(--text-secondary)]">{path}</p>
+              <button
+                type="button"
+                aria-label="Copy path"
+                title="Copy path"
+                onClick={() => onCopy(path)}
+                className="shrink-0 cursor-pointer rounded p-0.5 text-muted hover:text-[var(--text-primary)]"
+              >
+                <Copy size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2.5">
+            <div className="col-span-2 min-w-0">
+              <dt className="text-[11px] text-muted">Size</dt>
+              <dd className="num text-lg font-medium text-[var(--text-primary)]">{formatBytes(node.sizeBytes)}</dd>
+              <dd className="num text-[10.5px] text-muted">{formatCount.format(node.sizeBytes)} bytes</dd>
+            </div>
+            <div>
+              <dt className="text-[10.5px] text-muted">Of folder / drive</dt>
+              <dd className="num text-xs text-[var(--text-secondary)]">
+                {formatShare(node.sizeBytes, folderBytes)} / {formatShare(node.sizeBytes, driveBytes)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[10.5px] text-muted">Files · Modified</dt>
+              <dd className="num text-xs text-[var(--text-secondary)]">
+                {formatCount.format(node.fileCount)} · {formatAge(node.modifiedUnix)}
+              </dd>
+            </div>
+          </dl>
         </div>
 
-        {path && (
-          <div className="flex items-start gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2">
-            <p className="num min-w-0 flex-1 wrap-anywhere text-[11px] text-[var(--text-secondary)]">{path}</p>
-            <button
-              type="button"
-              aria-label="Copy path"
-              title="Copy path"
-              onClick={() => onCopy(path)}
-              className="shrink-0 cursor-pointer rounded p-0.5 text-muted hover:text-[var(--text-primary)]"
-            >
-              <Copy size={13} aria-hidden="true" />
-            </button>
-          </div>
-        )}
+        {/* Top Contents / Small Items Breakdown */}
+        {hasContentsSection && (
+          <section
+            className="mt-3 flex min-h-[110px] flex-1 flex-col border-t border-[var(--border-hairline)] pt-2.5"
+            aria-label={groupContents ? "Small items breakdown" : "Top contents"}
+          >
+            <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
+              <h3 className="text-xs font-medium text-[var(--text-secondary)]">
+                {groupContents ? "Small items breakdown" : "Top contents"}
+              </h3>
+              {contents.id !== node.id && (
+                <span className="truncate text-[11px] text-muted">{contents.name}</span>
+              )}
+            </div>
 
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2.5">
-          <div className="col-span-2 min-w-0">
-            <dt className="text-[11px] text-muted">Size</dt>
-            <dd className="num text-lg font-medium text-[var(--text-primary)]">{formatBytes(node.sizeBytes)}</dd>
-            <dd className="num text-[10.5px] text-muted">{formatCount.format(node.sizeBytes)} bytes</dd>
-          </div>
-          <div>
-            <dt className="text-[10.5px] text-muted">Of folder / drive</dt>
-            <dd className="num text-xs text-[var(--text-secondary)]">
-              {formatShare(node.sizeBytes, folderBytes)} / {formatShare(node.sizeBytes, driveBytes)}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[10.5px] text-muted">Files · Modified</dt>
-            <dd className="num text-xs text-[var(--text-secondary)]">
-              {formatCount.format(node.fileCount)} · {formatAge(node.modifiedUnix)}
-            </dd>
-          </div>
-        </dl>
-      </div>
-
-      {/* Top Contents / Small Items Breakdown */}
-      {(contents.isDir || groupContents) && (
-        <section
-          className="mt-3 flex min-h-0 flex-1 flex-col border-t border-[var(--border-hairline)] pt-2.5"
-          aria-label={groupContents ? "Small items breakdown" : "Top contents"}
-        >
-          <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
-            <h3 className="text-xs font-medium text-[var(--text-secondary)]">
-              {groupContents ? "Small items breakdown" : "Top contents"}
-            </h3>
-            {contents.id !== node.id && (
-              <span className="truncate text-[11px] text-muted">{contents.name}</span>
+            {smallGroupLoading ? (
+              <p className="py-2 text-xs text-muted">Loading breakdown…</p>
+            ) : displayed.length > 0 ? (
+              <ul className="storage-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
+                {displayed.map((child) => {
+                  const isSelected = selectedId === child.id;
+                  const isHovered = hoveredNodeId === child.id;
+                  return (
+                    <li key={child.id}>
+                      <button
+                        type="button"
+                        aria-pressed={isSelected}
+                        onMouseEnter={() => onHover(child.id)}
+                        onMouseLeave={() => onHover(null)}
+                        onClick={() => onSelect(child)}
+                        onDoubleClick={() => { if (child.isDir) onOpen(child.id); }}
+                        className={`block w-full cursor-pointer rounded-md border px-1.5 py-1 text-left transition-colors ${
+                          isSelected
+                            ? "border-[var(--sky)] bg-[var(--sky-fill)]"
+                            : isHovered
+                              ? "border-[var(--border-hover)] bg-surface"
+                              : "border-transparent hover:bg-surface"
+                        }`}
+                        title={child.name}
+                      >
+                        <span className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate text-[var(--text-secondary)]">{child.name}</span>
+                          <span className="num shrink-0 text-[11px] text-muted">{formatBytes(child.sizeBytes)}</span>
+                        </span>
+                        <span className="mt-1 block h-0.5 overflow-hidden rounded-full bg-[var(--track)]" aria-hidden="true">
+                          <span
+                            className="block h-full rounded-full"
+                            style={{
+                              width: `${Math.max(2, (child.sizeBytes / largest) * 100)}%`,
+                              background: categories[child.category].accent,
+                            }}
+                          />
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="text-xs text-muted">
+                {canOpen ? "Double-click or click Drill into folder to inspect contents." : "This folder is empty."}
+              </p>
             )}
-          </div>
-
-          {smallGroupLoading ? (
-            <p className="py-2 text-xs text-muted">Loading breakdown…</p>
-          ) : displayed.length > 0 ? (
-            <ul className="storage-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
-              {displayed.map((child) => {
-                const isSelected = selectedId === child.id;
-                const isHovered = hoveredNodeId === child.id;
-                return (
-                  <li key={child.id}>
-                    <button
-                      type="button"
-                      aria-pressed={isSelected}
-                      onMouseEnter={() => onHover(child.id)}
-                      onMouseLeave={() => onHover(null)}
-                      onClick={() => onSelect(child)}
-                      onDoubleClick={() => { if (child.isDir) onOpen(child.id); }}
-                      className={`block w-full cursor-pointer rounded-md border px-1.5 py-1 text-left transition-colors ${
-                        isSelected
-                          ? "border-[var(--sky)] bg-[var(--sky-fill)]"
-                          : isHovered
-                            ? "border-[var(--border-hover)] bg-surface"
-                            : "border-transparent hover:bg-surface"
-                      }`}
-                      title={child.name}
-                    >
-                      <span className="flex items-center justify-between gap-2 text-xs">
-                        <span className="truncate text-[var(--text-secondary)]">{child.name}</span>
-                        <span className="num shrink-0 text-[11px] text-muted">{formatBytes(child.sizeBytes)}</span>
-                      </span>
-                      <span className="mt-1 block h-0.5 overflow-hidden rounded-full bg-[var(--track)]" aria-hidden="true">
-                        <span
-                          className="block h-full rounded-full"
-                          style={{
-                            width: `${Math.max(2, (child.sizeBytes / largest) * 100)}%`,
-                            background: categories[child.category].accent,
-                          }}
-                        />
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="text-xs text-muted">
-              {canOpen ? "Double-click or click Open folder to inspect contents." : "This folder is empty."}
-            </p>
-          )}
-        </section>
-      )}
+          </section>
+        )}
+      </div>
 
       {/* Actions */}
       <div className="mt-3 grid shrink-0 gap-1.5 border-t border-[var(--border-hairline)] pt-2.5">
@@ -308,37 +312,36 @@ export function StorageInspector({
             {group ? "Open grouped view" : "Drill into folder"}
           </button>
         )}
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className={`grid gap-1.5 ${canRescan && canExclude ? "grid-cols-3" : "grid-cols-2"}`}>
           <button
             className={actionClass}
             type="button"
             disabled={busy || !path}
             onClick={() => { if (path) onReveal(path); }}
           >
-            <FolderOpen size={13} aria-hidden="true" />
+            <FolderOpen size={13} className="shrink-0" aria-hidden="true" />
             <span className="truncate">Explorer</span>
           </button>
-          {canRescan ? (
+          {canRescan && (
             <button
               className={actionClass}
               type="button"
               disabled={busy}
               onClick={() => onRescan(node)}
             >
-              <RefreshCw size={13} aria-hidden="true" />
+              <RefreshCw size={13} className="shrink-0" aria-hidden="true" />
               <span className="truncate">Rescan</span>
             </button>
-          ) : (
-            <button
-              className={actionClass}
-              type="button"
-              disabled={busy || !canExclude}
-              onClick={() => onExclude(node)}
-            >
-              <EyeOff size={13} aria-hidden="true" />
-              <span className="truncate">Hide</span>
-            </button>
           )}
+          <button
+            className={actionClass}
+            type="button"
+            disabled={busy || !canExclude}
+            onClick={() => onExclude(node)}
+          >
+            <EyeOff size={13} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Hide</span>
+          </button>
         </div>
         <button
           className={`${actionClass} text-[var(--rose)]`}

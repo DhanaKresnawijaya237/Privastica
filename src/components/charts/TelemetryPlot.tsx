@@ -24,6 +24,15 @@ export interface TelemetryPlotProps {
 const valueFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
+function formatAxisTime(epochSeconds: number): string {
+  if (!Number.isFinite(epochSeconds)) return "";
+  const date = new Date(epochSeconds * 1000);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
 function withUnit(value: number, unit: string) {
   return `${valueFormatter.format(value)}${unit && unit !== "%" ? " " : ""}${unit}`;
 }
@@ -118,14 +127,30 @@ export function TelemetryPlot({ series, label, height = 180, unit = "", range, g
     const gridColor = cssColor(style, "var(--border-hairline)");
     const skyFill = cssColor(style, "var(--sky-fill)");
     const axes: uPlot.Axis[] = [
-      { font, stroke: axisColor, size: 24, grid: { show: false }, ticks: { show: false } },
-      { font, stroke: axisColor, size: 72, space: 32, grid: { stroke: gridColor }, ticks: { show: false },
-        values: (_plot, splits) => splits.map((value) => withUnit(value, config.current.unit)) },
+      {
+        font,
+        stroke: axisColor,
+        size: 30,
+        gap: 6,
+        space: 64,
+        grid: { show: false },
+        ticks: { show: false },
+        values: (_plot, splits) => splits.map((value) => formatAxisTime(value)),
+      },
+      {
+        font,
+        stroke: axisColor,
+        size: 72,
+        space: 32,
+        grid: { stroke: gridColor },
+        ticks: { show: false },
+        values: (_plot, splits) => splits.map((value) => withUnit(value, config.current.unit)),
+      },
     ];
     const options: uPlot.Options = {
       width: Math.max(1, element.clientWidth),
       height,
-      padding: compact ? [2, 0, 2, 0] : [8, 14, 0, 0],
+      padding: compact ? [2, 0, 2, 0] : [8, 14, 4, 0],
       legend: { show: false },
       cursor: { show: !compact, drag: { x: false, y: false, setScale: false } },
       scales: {

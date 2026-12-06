@@ -10,6 +10,13 @@ interface Props {
   onSelectTopItems?: () => void;
 }
 
+export const bloatPresetLabels: Record<Exclude<StorageFilterPreset, "all">, string> = {
+  dev_caches: "Dev Caches",
+  temp_caches: "Temp & Caches",
+  large_1gb: "Large (> 1 GB)",
+  stale_6mo: "Stale (> 6 mo)",
+};
+
 const presets: {
   id: Exclude<StorageFilterPreset, "all">;
   key: keyof BloatSummary;
@@ -80,7 +87,7 @@ export function BloatRadarStrip({ summary, activePreset, disabled, onSelectPrese
             type="button"
             disabled={disabled || empty}
             aria-pressed={active}
-            title={`${hint} (${formatCount.format(bucket.itemCount)} items)`}
+            title={`Drive-wide · ${hint} (${formatCount.format(bucket.itemCount)} items)`}
             onClick={() => onSelectPreset(active ? "all" : id)}
             className="flex h-6.5 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] aria-pressed:border-[var(--sky)] aria-pressed:bg-[var(--sky-fill)] aria-pressed:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-35"
           >
