@@ -248,38 +248,6 @@ html, body {
   margin-left: 12px;
 }
 
-.poll-pill {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 9px 0 12px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-pill);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
-}
-
-.poll-pill:hover {
-  background: var(--bg-card-hover);
-  border-color: var(--border-hover);
-  color: var(--text-primary);
-}
-
-.poll-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--emerald);
-}
-
-.poll-pill select { height: 100%; cursor: pointer; }
-.poll-pill option { background: var(--bg-card); color: var(--text-primary); }
-.poll-error { position: absolute; top: 58px; right: 24px; padding: 6px 10px; background: var(--bg-card); color: var(--rose); }
 .telemetry-strip span.muted-dot { background: var(--amber); }
 
 /* Bento Grid */
@@ -716,6 +684,66 @@ html, body {
 }
 
 .modal::backdrop { background: rgba(7, 9, 13, 0.72); backdrop-filter: blur(4px); }
+
+.rail-footer { display: grid; gap: 12px; }
+.rail-settings { color: var(--text-secondary); }
+.settings-dialog { padding: 20px; max-height: 80vh; overflow: auto; }
+.settings-dialog h2 { margin-bottom: 12px; font-size: 16px; font-weight: 650; }
+.settings-dialog fieldset { margin-bottom: 14px; }
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  border-top: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+}
+.settings-row select {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  background: var(--bg-inset);
+  color: var(--text-primary);
+}
+.settings-row input { accent-color: var(--sky); }
+.settings-row :is(input, select):disabled { opacity: 0.5; }
+.settings-opacity { display: flex; align-items: center; gap: 8px; }
+.settings-opacity input { width: clamp(52px, 17vw, 110px); }
+.settings-opacity output { min-width: 4ch; text-align: right; }
+.settings-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.settings-save { color: var(--sky); border-color: var(--sky); }
+.settings-actions button:disabled { opacity: 0.45; cursor: default; }
+
+.sensor-pin {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.sensor-pin:hover:not(:disabled), .sensor-pin:focus-visible { background: var(--bg-card-hover); color: var(--sky); }
+.sensor-pin[aria-pressed="true"] { color: var(--sky); }
+.sensor-pin:disabled { opacity: 0.4; cursor: default; }
+.pinned-strip { padding: 12px 14px; }
+.pinned-strip h2 { margin-bottom: 8px; font-size: 12px; font-weight: 650; color: var(--text-secondary); }
+.pinned-strip ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 6px; }
+.pinned-strip li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 7px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+}
+.pinned-name { font-size: 11px; color: var(--text-muted); }
+.pinned-strip strong { color: var(--sky); font-size: 13px; }
+
 .modal-input-wrap svg { color: var(--text-muted); flex-shrink: 0; }
 .modal-empty { padding: 12px 14px; color: var(--text-muted); }
 

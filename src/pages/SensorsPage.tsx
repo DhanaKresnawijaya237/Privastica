@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Copy, RotateCcw, Search } from "lucide-react";
+import { Copy, Pin, RotateCcw, Search } from "lucide-react";
 import { UPlotSparkline } from "../components/charts/UPlotSparkline";
 import type { DriverInfo } from "../contracts/system";
 import type { SensorReading } from "../contracts/telemetry";
@@ -95,6 +95,8 @@ function HardwareSensors() {
   const query = useUiStore((state) => state.sensorQuery);
   const sensorId = useUiStore((state) => state.sensorId);
   const setQuery = useUiStore((state) => state.setSensorQuery);
+  const pinned = useUiStore((state) => state.pinnedSensorIds);
+  const togglePin = useUiStore((state) => state.togglePinnedSensor);
   const [group, setGroup] = useState("All");
   const [type, setType] = useState("All");
   const [resetting, setResetting] = useState(false);
@@ -184,10 +186,19 @@ function HardwareSensors() {
                   </div>
                 );
                 const { sensor } = row;
+                const isPinned = pinned.includes(sensor.id);
+                const pinLabel = isPinned ? `Unpin ${sensor.name}` : `Pin ${sensor.name}`;
                 return (
                   <div role="row" aria-rowindex={item.index + 2} aria-current={sensorId === sensor.id ? "true" : undefined} key={item.key} style={style}
                     className={`${columnLayout} absolute inset-x-0 top-0 border-b border-[var(--border-hairline)] text-xs hover:bg-[var(--bg-card-hover)] ${sensorId === sensor.id ? "bg-[var(--bg-card-hover)]" : ""}`}>
-                    <span role="rowheader" className="truncate" title={sensor.name}>{sensor.name}</span>
+                    <span role="rowheader" className="flex min-w-0 items-center gap-1.5">
+                      <button type="button" className="sensor-pin" aria-label={pinLabel} aria-pressed={isPinned}
+                        disabled={!isPinned && pinned.length >= 4} title={!isPinned && pinned.length >= 4 ? "Four sensors pinned" : pinLabel}
+                        onClick={() => togglePin(sensor.id)}>
+                        <Pin size={13} fill={isPinned ? "currentColor" : "none"} aria-hidden="true" />
+                      </button>
+                      <span className="truncate" title={sensor.name}>{sensor.name}</span>
+                    </span>
                     <span role="cell" className="text-right"><TelemetryValue value={sensor.value} digits={2} unavailable="This hardware sensor did not report a reading." /></span>
                     <span role="cell" className="text-right text-[var(--text-muted)]"><TelemetryValue value={sensor.min} digits={2} /></span>
                     <span role="cell" className="text-right text-[var(--text-muted)]"><TelemetryValue value={sensor.max} digits={2} /></span>

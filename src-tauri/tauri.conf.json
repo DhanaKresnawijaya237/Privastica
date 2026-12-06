@@ -15,6 +15,22 @@
         "title": "Privastica",
         "width": 800,
         "height": 600
+      },
+      {
+        "label": "overlay",
+        "title": "Privastica Mini-Overlay",
+        "url": "overlay.html",
+        "width": 640,
+        "height": 60,
+        "create": false,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false
       }
     ],
     "security": {

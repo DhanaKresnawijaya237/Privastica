@@ -1,6 +1,9 @@
-import { Cpu, HardDrive, LayoutGrid, MemoryStick, Monitor, Thermometer } from "lucide-react";
+import { useState } from "react";
+import { Cpu, HardDrive, LayoutGrid, MemoryStick, Monitor, Settings, Thermometer } from "lucide-react";
+import iconUrl from "../../../assets/icon.svg";
 import { useTelemetryStore } from "../../stores/telemetryStore";
 import { routes, useUiStore, type Route } from "../../stores/uiStore";
+import { SettingsDialog } from "./SettingsDialog";
 
 const icons = {
   overview: LayoutGrid,
@@ -33,20 +36,18 @@ function LiveSummary() {
 }
 
 export function NavigationRail() {
-  const route = useUiStore((state) => state.route);
+  const route = useUiStore((state) => state.lastActiveRoute);
   const setRoute = useUiStore((state) => state.setRoute);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const collapsed = useUiStore((state) => state.sidebarCollapsed);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
     <aside className="rail">
       <div>
         <button className="brand" type="button" aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
           aria-expanded={!collapsed} onClick={toggleSidebar}>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 2L4 12L12 22M12 2L20 12L12 22" stroke="var(--sky)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-            <rect x="10" y="10" width="4" height="4" fill="var(--emerald)" />
-          </svg>
+          <img width="22" height="22" src={iconUrl} alt="" />
           <span className="brand-name">Privastica</span>
         </button>
         <nav aria-label="Primary navigation">
@@ -66,7 +67,15 @@ export function NavigationRail() {
           </ul>
         </nav>
       </div>
-      <LiveSummary />
+      <div className="rail-footer">
+        <LiveSummary />
+        <button type="button" className="nav-btn rail-settings" title="Settings" aria-label="Settings"
+          aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}>
+          <Settings size={17} strokeWidth={1.75} aria-hidden="true" />
+          <span>Settings</span>
+        </button>
+      </div>
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </aside>
   );
 }

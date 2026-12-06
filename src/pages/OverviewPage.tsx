@@ -1,9 +1,10 @@
+import { PinOff } from "lucide-react";
 import { MetricBar } from "../components/charts/MetricBar";
 import { UPlotSparkline, type ChartSeries } from "../components/charts/UPlotSparkline";
 import { MetricCard } from "../components/layout/MetricCard";
 import {
   HISTORY_CAPACITY, memoryUsedPct, useCpuTelemetry, useDiskTelemetry, useFpsTelemetry,
-  useGpuList, useMemoryTelemetry, useNetworkTelemetry, useStaticSystemInfo,
+  useGpuList, useMemoryTelemetry, useNetworkTelemetry, useSensorsList, useStaticSystemInfo,
 } from "../stores/telemetryStore";
 import { useUiStore, type Route } from "../stores/uiStore";
 import { TelemetryValue } from "./CpuGpuPage";
@@ -211,6 +212,36 @@ function NetworkCard() {
   );
 }
 
+function PinnedSensors() {
+  const ids = useUiStore((state) => state.pinnedSensorIds);
+  const sensors = useSensorsList();
+  const togglePin = useUiStore((state) => state.togglePinnedSensor);
+  if (!ids.length) return null;
+
+  return (
+    <section className="card span-12 pinned-strip" aria-labelledby="pinned-title">
+      <h2 id="pinned-title">Pinned Sensors</h2>
+      <ul>
+        {ids.map((id) => {
+          const sensor = sensors.find((item) => item.id === id);
+          const name = sensor?.name ?? "Sensor unavailable";
+          return (
+            <li key={id}>
+              <div className="min-w-0">
+                <div className="pinned-name truncate" title={sensor?.hardwareName ?? id}>{name}</div>
+                <strong className="num"><TelemetryValue value={sensor?.value} unit={sensor?.unit} digits={1} /></strong>
+              </div>
+              <button className="sensor-pin" type="button" onClick={() => togglePin(id)} aria-label={`Unpin ${name}`} title={`Unpin ${name}`}>
+                <PinOff size={14} aria-hidden="true" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 export default function OverviewPage() {
-  return <><CpuCard /><GraphicsCard /><MemoryCard /><StorageCard /><DisplayCard /><NetworkCard /></>;
+  return <><PinnedSensors /><CpuCard /><GraphicsCard /><MemoryCard /><StorageCard /><DisplayCard /><NetworkCard /></>;
 }

@@ -7,6 +7,7 @@ import NetworkDisplayPage from "./pages/NetworkDisplayPage";
 import OverviewPage from "./pages/OverviewPage";
 import SensorsPage from "./pages/SensorsPage";
 import StoragePage from "./pages/StoragePage";
+import { loadDesktopSettings } from "./stores/uiStore";
 
 const pages = {
   overview: OverviewPage,
@@ -17,8 +18,10 @@ const pages = {
   sensors: SensorsPage,
 };
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App pages={pages} />
-  </StrictMode>,
-);
+void loadDesktopSettings().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <App pages={pages} />
+    </StrictMode>,
+  );
+});

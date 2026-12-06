@@ -170,7 +170,7 @@ export default function StoragePage() {
   const loadFolder = useCallback(async (drive: string, id: number) => {
     const request = ++viewRequest.current;
     const current = () => request === viewRequest.current && useStorageStore.getState().selectedDrive === drive
-      && useUiStore.getState().route === "storage";
+      && useUiStore.getState().lastActiveRoute === "storage";
     setViewError("");
     setLoading(true);
     try {
@@ -220,7 +220,7 @@ export default function StoragePage() {
     if (!selectedDrive || activeScan.current || busy) return;
     const scan = { drive: selectedDrive };
     const current = () => activeScan.current === scan && useStorageStore.getState().selectedDrive === scan.drive
-      && useUiStore.getState().route === "storage";
+      && useUiStore.getState().lastActiveRoute === "storage";
     activeScan.current = scan;
     viewRequest.current++;
     setViewError("");

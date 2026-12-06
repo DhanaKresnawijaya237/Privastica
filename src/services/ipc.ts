@@ -1,10 +1,30 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { defaultSettings, type SettingsPatch, type UserSettings } from "../contracts/settings";
 import type { StorageScanEvent, StorageSubtreeResponse } from "../contracts/storage";
 import type { StaticSystemInfo } from "../contracts/system";
 import type { TelemetryFrame } from "../contracts/telemetry";
 import * as mock from "./mockProvider";
 
 export const useMock = import.meta.env.VITE_USE_MOCK === "true";
+
+const mockSettingsKey = "privastica-mock-settings";
+
+export async function getSettings(): Promise<UserSettings> {
+  if (!useMock) return invoke("get_settings");
+  try {
+    return { ...defaultSettings, ...JSON.parse(localStorage.getItem(mockSettingsKey) ?? "{}") };
+  } catch {
+    return { ...defaultSettings };
+  }
+}
+
+export async function updateSettings(patch: SettingsPatch): Promise<UserSettings> {
+  if (!useMock) return invoke("update_settings", { patch });
+  const settings = { ...await getSettings(), ...patch };
+  localStorage.setItem(mockSettingsKey, JSON.stringify(settings));
+  if (patch.pollingIntervalMs !== undefined) mock.setTelemetryInterval(patch.pollingIntervalMs);
+  return settings;
+}
 
 export async function getStaticSystemInfo(): Promise<StaticSystemInfo> {
   if (useMock) return mock.getStaticSystemInfo();

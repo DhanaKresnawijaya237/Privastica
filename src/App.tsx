@@ -12,13 +12,14 @@ interface AppProps {
 }
 
 export default function App({ pages }: AppProps) {
-  const route = useUiStore((state) => state.route);
+  const route = useUiStore((state) => state.lastActiveRoute);
   const collapsed = useUiStore((state) => state.sidebarCollapsed);
   const error = useTelemetryStore((state) => state.error);
+  const settingsError = useUiStore((state) => state.settingsError);
   const Page = pages[route];
   useSearchShortcut();
 
-  useEffect(() => connectTelemetry(useUiStore.getState().pollingInterval), []);
+  useEffect(() => connectTelemetry(useUiStore.getState().pollingIntervalMs), []);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [route]);
 
   return (
@@ -29,6 +30,7 @@ export default function App({ pages }: AppProps) {
         <CapabilityBanner />
         <main className="content">
           {error && <p className="card span-12" role="alert">{error}</p>}
+          {settingsError && <p className="card span-12" role="alert">{settingsError}</p>}
           <Page />
         </main>
       </div>

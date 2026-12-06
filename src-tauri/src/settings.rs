@@ -1,0 +1,191 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct OverlayPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Route {
+    #[default]
+    Overview,
+    CpuGpu,
+    Memory,
+    Storage,
+    NetworkDisplay,
+    Sensors,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Settings {
+    pub polling_interval_ms: u64,
+    last_active_route: Route,
+    pub minimize_to_tray_on_close: bool,
+    pub launch_on_startup: bool,
+    pinned_sensor_ids: Vec<String>,
+    pub overlay_enabled: bool,
+    pub overlay_position: Option<OverlayPosition>,
+    pub overlay_opacity: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            polling_interval_ms: 1000,
+            last_active_route: Route::Overview,
+            minimize_to_tray_on_close: true,
+            launch_on_startup: false,
+            pinned_sensor_ids: Vec::new(),
+            overlay_enabled: false,
+            overlay_position: None,
+            overlay_opacity: 0.9,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SettingsPatch {
+    polling_interval_ms: Option<u64>,
+    last_active_route: Option<Route>,
+    minimize_to_tray_on_close: Option<bool>,
+    launch_on_startup: Option<bool>,
+    pinned_sensor_ids: Option<Vec<String>>,
+    pub overlay_enabled: Option<bool>,
+    overlay_opacity: Option<f64>,
+}
+
+impl SettingsPatch {
+    fn apply(self, settings: &mut Settings) {
+        if let Some(value) = self.polling_interval_ms {
+            settings.polling_interval_ms = value;
+        }
+        if let Some(value) = self.last_active_route {
+            settings.last_active_route = value;
+        }
+        if let Some(value) = self.minimize_to_tray_on_close {
+            settings.minimize_to_tray_on_close = value;
+        }
+        if let Some(value) = self.launch_on_startup {
+            settings.launch_on_startup = value;
+        }
+        if let Some(value) = self.pinned_sensor_ids {
+            settings.pinned_sensor_ids = value;
+        }
+        if let Some(value) = self.overlay_enabled {
+            settings.overlay_enabled = value;
+        }
+        if let Some(value) = self.overlay_opacity {
+            settings.overlay_opacity = value;
+        }
+        settings.normalize();
+    }
+}
+
+impl Settings {
+    fn normalize(&mut self) {
+        if !matches!(self.polling_interval_ms, 500 | 1000 | 2000) {
+            self.polling_interval_ms = 1000;
+        }
+        self.overlay_opacity = self.overlay_opacity.clamp(0.65, 1.0);
+        let mut seen = std::collections::HashSet::new();
+        self.pinned_sensor_ids
+            .retain(|id| !id.is_empty() && seen.insert(id.clone()));
+        self.pinned_sensor_ids.truncate(4);
+    }
+}
+
+pub(crate) struct SettingsStore {
+    path: PathBuf,
+    data: Mutex<(Settings, bool)>,
+}
+
+impl SettingsStore {
+    pub fn load(path: PathBuf, startup_enabled: Option<bool>) -> Self {
+        let mut settings: Settings = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                eprintln!("Could not read Privastica settings: {error}");
+                Settings::default()
+            }),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("Could not open Privastica settings: {error}");
+                }
+                Settings::default()
+            }
+        };
+        if let Some(enabled) = startup_enabled {
+            settings.launch_on_startup = enabled;
+        }
+        settings.normalize();
+        Self {
+            path,
+            data: Mutex::new((settings, false)),
+        }
+    }
+
+    pub fn get(&self) -> Settings {
+        self.data.lock().unwrap().0.clone()
+    }
+
+    pub fn update(
+        &self,
+        patch: SettingsPatch,
+        apply_startup: impl Fn(bool) -> Result<(), String>,
+    ) -> Result<Settings, String> {
+        let mut data = self.data.lock().unwrap();
+        let mut next = data.0.clone();
+        patch.apply(&mut next);
+        let startup_changed = next.launch_on_startup != data.0.launch_on_startup;
+        if startup_changed {
+            apply_startup(next.launch_on_startup)?;
+        }
+        if let Err(error) = write_settings(&self.path, &next) {
+            if startup_changed {
+                let _ = apply_startup(data.0.launch_on_startup);
+            }
+            return Err(format!("Could not save Privastica settings: {error}"));
+        }
+        *data = (next.clone(), false);
+        Ok(next)
+    }
+
+    pub fn record_position(&self, position: OverlayPosition) -> bool {
+        let mut data = self.data.lock().unwrap();
+        data.0.overlay_position = Some(position);
+        !std::mem::replace(&mut data.1, true)
+    }
+
+    pub fn flush_position(&self) {
+        let mut data = self.data.lock().unwrap();
+        if data.1 {
+            data.1 = false;
+            if let Err(error) = write_settings(&self.path, &data.0) {
+                eprintln!("Could not save the overlay position: {error}");
+            }
+        }
+    }
+}
+
+fn write_settings(path: &Path, settings: &Settings) -> io::Result<()> {
+    use std::io::Write;
+
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(&serde_json::to_vec_pretty(settings)?)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temp, path)
+}

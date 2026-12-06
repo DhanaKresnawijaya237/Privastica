@@ -1,0 +1,331 @@
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindowBuilder, Window,
+    WindowEvent,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use tauri_plugin_autostart::ManagerExt;
+
+use crate::{
+    AppState,
+    contracts::{GpuMetrics, TelemetryFrame},
+    settings::{OverlayPosition, Settings, SettingsPatch},
+};
+
+const TRAY: &str = "privastica";
+const OVERLAY: &str = "overlay";
+
+pub(crate) fn install_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show Privastica", true, None::<&str>)?;
+    let overlay = MenuItem::with_id(app, "overlay", "Toggle Mini-Overlay", true, None::<&str>)?;
+    let polling = MenuItem::with_id(app, "polling", "Pause Polling", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &overlay, &polling, &quit])?;
+    let mut tray = TrayIconBuilder::with_id(TRAY)
+        .menu(&menu)
+        .tooltip("Privastica")
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                show_main(tray.app_handle());
+            }
+        })
+        .on_menu_event(move |app, event| match event.id().as_ref() {
+            "show" => show_main(app),
+            "overlay" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let enabled = !app.state::<AppState>().settings.get().overlay_enabled;
+                    if let Err(error) = apply_settings(&app, overlay_patch(enabled)).await {
+                        let _ = app.emit_to("main", "settings-error", &error);
+                        eprintln!("{error}");
+                    }
+                });
+            }
+            "polling" => {
+                let paused = app.state::<AppState>().telemetry.toggle_paused();
+                let _ = polling.set_text(if paused {
+                    "Resume Polling"
+                } else {
+                    "Pause Polling"
+                });
+                let _ = app.emit_to("main", "polling-paused", paused);
+                if paused && let Some(tray) = app.tray_by_id(TRAY) {
+                    let _ = tray.set_tooltip(Some("Privastica · Polling paused"));
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
+    let app = window.app_handle();
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    match (window.label(), event) {
+        ("main", WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            if state.settings.get().minimize_to_tray_on_close {
+                let _ = window.hide();
+            } else {
+                app.exit(0);
+            }
+        }
+        (OVERLAY, WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = apply_settings(&app, overlay_patch(false)).await {
+                    eprintln!("{error}");
+                }
+            });
+        }
+        (OVERLAY, WindowEvent::Moved(position))
+            if window.is_visible().unwrap_or(false)
+                && state.settings.record_position(OverlayPosition {
+                    x: position.x,
+                    y: position.y,
+                }) =>
+        {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                app.state::<AppState>().settings.flush_position();
+            });
+        }
+        _ => {}
+    }
+}
+
+fn overlay_patch(enabled: bool) -> SettingsPatch {
+    let mut patch = SettingsPatch::default();
+    patch.overlay_enabled = Some(enabled);
+    patch
+}
+
+pub(crate) async fn apply_settings(
+    app: &AppHandle,
+    patch: SettingsPatch,
+) -> Result<Settings, String> {
+    let state = app.state::<AppState>();
+    let _change = state.desktop_change.lock().await;
+    let previous = state.settings.get();
+    let opening = patch.overlay_enabled == Some(true) && app.get_webview_window(OVERLAY).is_none();
+    if opening {
+        show_overlay(app, previous.overlay_position)?;
+    }
+    let autostart = app.autolaunch();
+    let settings = state.settings.update(patch, |enabled| {
+        (if enabled {
+            autostart.enable()
+        } else {
+            autostart.disable()
+        })
+        .map_err(|error| format!("Could not change launch on startup: {error}"))
+    });
+    let settings = match settings {
+        Ok(settings) => settings,
+        Err(error) => {
+            if opening && let Some(window) = app.get_webview_window(OVERLAY) {
+                let _ = window.destroy();
+            }
+            return Err(error);
+        }
+    };
+    if previous.polling_interval_ms != settings.polling_interval_ms {
+        state.telemetry.set_interval(settings.polling_interval_ms);
+    }
+    if !settings.overlay_enabled
+        && let Some(window) = app.get_webview_window(OVERLAY)
+    {
+        window.hide().map_err(|error| error.to_string())?;
+        window.destroy().map_err(|error| error.to_string())?;
+    }
+    if previous.overlay_enabled != settings.overlay_enabled {
+        let _ = app.emit_to("main", "overlay-visibility", settings.overlay_enabled);
+    }
+    if previous.overlay_opacity != settings.overlay_opacity {
+        let _ = app.emit_to(OVERLAY, "overlay-opacity", settings.overlay_opacity);
+    }
+    Ok(settings)
+}
+
+pub(crate) fn restore_overlay(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let _change = state.desktop_change.lock().await;
+        let settings = state.settings.get();
+        if settings.overlay_enabled
+            && app.get_webview_window(OVERLAY).is_none()
+            && let Err(error) = show_overlay(&app, settings.overlay_position)
+        {
+            let _ = app.emit_to("main", "settings-error", &error);
+            eprintln!("{error}");
+        }
+    });
+}
+
+fn show_overlay(app: &AppHandle, saved: Option<OverlayPosition>) -> Result<(), String> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == OVERLAY)
+        .ok_or("The Mini-Overlay window configuration is missing.")?;
+    let window = WebviewWindowBuilder::from_config(app, config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| format!("Could not create the Mini-Overlay: {error}"))?;
+    let position_and_show = (|| -> tauri::Result<()> {
+        let monitors = window.available_monitors()?;
+        let monitor = if let Some(saved) = saved {
+            monitors
+                .iter()
+                .min_by_key(|monitor| {
+                    let area = monitor.work_area();
+                    let distance = |point: i32, start: i32, length: u32| {
+                        let point = i128::from(point);
+                        let start = i128::from(start);
+                        let end = start + i128::from(length);
+                        (point - point.clamp(start, end)).pow(2)
+                    };
+                    distance(saved.x, area.position.x, area.size.width)
+                        + distance(saved.y, area.position.y, area.size.height)
+                })
+                .cloned()
+        } else {
+            window
+                .primary_monitor()?
+                .or_else(|| monitors.first().cloned())
+        };
+        if let Some(monitor) = monitor {
+            let area = monitor.work_area();
+            let size: PhysicalSize<u32> = tauri::LogicalSize::new(config.width, config.height)
+                .to_physical(monitor.scale_factor());
+            let width = size.width.min(area.size.width);
+            let height = size.height.min(area.size.height);
+            let right = area.position.x + (area.size.width - width) as i32;
+            let bottom = area.position.y + (area.size.height - height) as i32;
+            let x = saved
+                .map_or(right - 16, |point| point.x)
+                .clamp(area.position.x, right);
+            let y = saved
+                .map_or(area.position.y + 16, |point| point.y)
+                .clamp(area.position.y, bottom);
+            window.set_position(PhysicalPosition::new(x, y))?;
+            if width != size.width || height != size.height {
+                window.set_size(PhysicalSize::new(width, height))?;
+            }
+        }
+        window.show()
+    })();
+    if let Err(error) = position_and_show {
+        let _ = window.destroy();
+        return Err(format!("Could not show the Mini-Overlay: {error}"));
+    }
+    Ok(())
+}
+
+fn active_gpu(frame: &TelemetryFrame) -> Option<&GpuMetrics> {
+    frame
+        .gpus
+        .iter()
+        .max_by(|left, right| left.usage_pct.total_cmp(&right.usage_pct))
+}
+
+fn ram_pct(frame: &TelemetryFrame) -> f64 {
+    let memory = &frame.memory;
+    if memory.total_mb > 0 {
+        (100.0 * memory.used_mb as f64 / memory.total_mb as f64).clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn publish_tooltip(app: &AppHandle, frame: &TelemetryFrame) {
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        let summary = |usage: f64, temp: Option<f64>| match temp {
+            Some(temp) => format!("{usage:.0}% ({temp:.0}°C)"),
+            None => format!("{usage:.0}%"),
+        };
+        let cpu = summary(frame.cpu.total_usage_pct, frame.cpu.package_temp_c);
+        let gpu = active_gpu(frame)
+            .map_or_else(|| "—".to_string(), |gpu| summary(gpu.usage_pct, gpu.temp_c));
+        let _ = tray.set_tooltip(Some(format!(
+            "Privastica — CPU {cpu} | GPU {gpu} | RAM {:.0}%",
+            ram_pct(frame)
+        )));
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayTelemetry {
+    cpu_pct: f64,
+    cpu_temp: Option<f64>,
+    gpu_pct: Option<f64>,
+    gpu_temp: Option<f64>,
+    ram_pct: f64,
+    rx_mbps: f64,
+    tx_mbps: f64,
+    fps: Option<f64>,
+}
+
+pub(crate) fn publish_overlay(app: &AppHandle, frame: &TelemetryFrame) {
+    let Some(overlay) = app.get_webview_window(OVERLAY) else {
+        return;
+    };
+    if !overlay.is_visible().unwrap_or(false) {
+        return;
+    }
+    let gpu = active_gpu(frame);
+    let (rx, tx) = frame.network.iter().filter(|adapter| adapter.is_up).fold(
+        (0.0, 0.0),
+        |(rx, tx), adapter| {
+            (
+                rx + adapter.rx_bytes_per_sec as f64,
+                tx + adapter.tx_bytes_per_sec as f64,
+            )
+        },
+    );
+    let _ = app.emit_to(
+        OVERLAY,
+        "overlay-telemetry",
+        OverlayTelemetry {
+            cpu_pct: frame.cpu.total_usage_pct,
+            cpu_temp: frame.cpu.package_temp_c,
+            gpu_pct: gpu.map(|gpu| gpu.usage_pct),
+            gpu_temp: gpu.and_then(|gpu| gpu.temp_c),
+            ram_pct: ram_pct(frame),
+            rx_mbps: rx * 8.0 / 1e6,
+            tx_mbps: tx * 8.0 / 1e6,
+            fps: frame.fps.current_fps,
+        },
+    );
+}

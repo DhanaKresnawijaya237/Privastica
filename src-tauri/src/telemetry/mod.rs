@@ -28,12 +28,12 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use tauri::{Manager, WebviewWindow, async_runtime, ipc::Channel};
+use tauri::{AppHandle, Manager, WebviewWindow, async_runtime, ipc::Channel};
 use tokio::{sync::Notify, time::Instant};
 
 use crate::contracts::{
@@ -61,15 +61,11 @@ struct Shared {
     present_mon: PresentMonSnapshotStore,
     inventory: OnceLock<StaticSystemInfo>,
     interval_ms: AtomicU64,
-    stream: Mutex<StreamState>,
+    stream: Mutex<Option<Arc<Subscription>>>,
     stream_changed: Notify,
+    paused: AtomicBool,
+    stopped: AtomicBool,
     sensor_ranges: Mutex<SensorRanges>,
-}
-
-#[derive(Default)]
-struct StreamState {
-    subscription: Option<Arc<Subscription>>,
-    running: bool,
 }
 
 struct Subscription {
@@ -85,8 +81,10 @@ impl Telemetry {
                 present_mon,
                 inventory: OnceLock::new(),
                 interval_ms: AtomicU64::new(DEFAULT_INTERVAL_MS),
-                stream: Mutex::new(StreamState::default()),
+                stream: Mutex::new(None),
                 stream_changed: Notify::new(),
+                paused: AtomicBool::new(false),
+                stopped: AtomicBool::new(false),
                 sensor_ranges: Mutex::new(SensorRanges::default()),
             }),
         }
@@ -135,13 +133,27 @@ impl Telemetry {
         self.shared
             .interval_ms
             .store(clamp_interval(interval_ms), Ordering::Relaxed);
-        stream.subscription = Some(Arc::new(Subscription { webview, channel }));
-        if stream.running {
-            self.shared.stream_changed.notify_one();
-        } else {
-            stream.running = true;
-            async_runtime::spawn(Arc::clone(&self.shared).broadcast());
-        }
+        *stream = Some(Arc::new(Subscription { webview, channel }));
+        self.shared.stream_changed.notify_one();
+    }
+
+    pub fn start_background(&self, app: AppHandle) {
+        async_runtime::spawn(Arc::clone(&self.shared).broadcast(app));
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.shared.paused.load(Ordering::Relaxed)
+    }
+
+    pub fn toggle_paused(&self) -> bool {
+        let was_paused = self.shared.paused.fetch_xor(true, Ordering::Relaxed);
+        self.shared.stream_changed.notify_one();
+        !was_paused
+    }
+
+    pub fn stop(&self) {
+        self.shared.stopped.store(true, Ordering::Relaxed);
+        self.shared.stream_changed.notify_one();
     }
 
     pub fn set_interval(&self, interval_ms: u64) {
@@ -155,11 +167,10 @@ impl Telemetry {
     pub fn stop_stream(&self, webview_label: &str) {
         let mut stream = self.shared.stream.lock().unwrap_or_else(|e| e.into_inner());
         if stream
-            .subscription
             .as_ref()
             .is_some_and(|subscription| subscription.webview.label() == webview_label)
         {
-            stream.subscription = None;
+            *stream = None;
             self.shared.stream_changed.notify_one();
         }
     }
@@ -174,40 +185,52 @@ impl Telemetry {
 }
 
 impl Shared {
-    async fn broadcast(self: Arc<Self>) {
+    async fn broadcast(self: Arc<Self>, app: AppHandle) {
         let mut os = OsMetrics::new();
         let mut last_sample = Instant::now();
+        let mut tooltip_at = last_sample;
         loop {
-            let subscription = {
-                let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(subscription) = &stream.subscription else {
-                    stream.running = false;
-                    return;
-                };
-                Arc::clone(subscription)
-            };
+            let changed = self.stream_changed.notified();
+            if self.stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            if self.paused.load(Ordering::Relaxed) {
+                changed.await;
+                continue;
+            }
             let interval = Duration::from_millis(self.interval_ms.load(Ordering::Relaxed));
             tokio::select! {
                 biased;
-                _ = self.stream_changed.notified() => continue,
+                _ = changed => continue,
                 _ = tokio::time::sleep_until(last_sample + interval) => {}
             }
 
-            let webview = &subscription.webview;
             last_sample = Instant::now();
-            if webview
-                .app_handle()
-                .get_webview_window(webview.label())
-                .is_none()
-                || subscription.channel.send(self.frame(&mut os)).is_err()
+            let frame = self.frame(&mut os);
+            if last_sample >= tooltip_at {
+                crate::desktop::publish_tooltip(&app, &frame);
+                tooltip_at = last_sample + Duration::from_secs(2);
+            }
+            crate::desktop::publish_overlay(&app, &frame);
+
+            let subscription = self
+                .stream
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(subscription) = subscription
+                && (app
+                    .get_webview_window(subscription.webview.label())
+                    .is_none()
+                    || (subscription.webview.is_visible().unwrap_or(false)
+                        && subscription.channel.send(frame).is_err()))
             {
                 let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
                 if stream
-                    .subscription
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(current, &subscription))
                 {
-                    stream.subscription = None;
+                    *stream = None;
                 }
             }
         }

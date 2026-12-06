@@ -1,14 +1,19 @@
 pub mod contracts;
+mod desktop;
+mod settings;
 pub mod storage;
 pub mod telemetry;
 
 use std::sync::Arc;
 
 use contracts::{StaticSystemInfo, StorageScanEvent, StorageSubtreeResponse, TelemetryFrame};
+use settings::{Settings, SettingsPatch, SettingsStore};
 use storage::Storage;
 use tauri::{
-    AppHandle, Manager, RunEvent, State, WebviewWindow, ipc::Channel, webview::PageLoadEvent,
+    AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, ipc::Channel,
+    webview::PageLoadEvent,
 };
+use tauri_plugin_autostart::ManagerExt;
 use telemetry::{LhmSnapshotStore, PresentMonSnapshotStore, Telemetry};
 
 #[cfg(windows)]
@@ -17,6 +22,8 @@ use telemetry::{lhm_bridge, presentmon_bridge};
 struct AppState {
     telemetry: Telemetry,
     storage: Arc<Storage>,
+    settings: SettingsStore,
+    desktop_change: tokio::sync::Mutex<()>,
     #[cfg(windows)]
     job: Arc<lhm_bridge::KillOnCloseJob>,
     #[cfg(windows)]
@@ -27,6 +34,8 @@ struct AppState {
 
 impl AppState {
     fn shutdown(&self) {
+        self.telemetry.stop();
+        self.settings.flush_position();
         self.storage.cancel_all();
         #[cfg(windows)]
         {
@@ -37,6 +46,16 @@ impl AppState {
             self.job.terminate();
         }
     }
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.settings.get()
+}
+
+#[tauri::command]
+async fn update_settings(app: AppHandle, patch: SettingsPatch) -> Result<Settings, String> {
+    desktop::apply_settings(&app, patch).await
 }
 
 #[tauri::command]
@@ -51,6 +70,7 @@ fn start_telemetry_stream(
     interval_ms: u64,
     on_event: Channel<TelemetryFrame>,
 ) -> Result<(), String> {
+    let _ = webview.emit("polling-paused", state.telemetry.is_paused());
     state.telemetry.start_stream(interval_ms, webview, on_event);
     Ok(())
 }
@@ -171,15 +191,23 @@ fn relaunch_as_admin(_app: AppHandle) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .setup(|app| {
             let lhm = LhmSnapshotStore::default();
             let presentmon = PresentMonSnapshotStore::default();
             let telemetry = Telemetry::new(lhm.clone(), presentmon.clone());
+            let settings = SettingsStore::load(
+                app.path().app_config_dir()?.join("settings.json"),
+                app.autolaunch().is_enabled().ok(),
+            );
+            telemetry.set_interval(settings.get().polling_interval_ms);
             #[cfg(windows)]
             let job = Arc::new(lhm_bridge::KillOnCloseJob::new()?);
             app.manage(AppState {
                 telemetry,
                 storage: Arc::new(Storage::default()),
+                settings,
+                desktop_change: tokio::sync::Mutex::new(()),
                 #[cfg(windows)]
                 lhm: lhm_bridge::start(app.handle().clone(), lhm, job.clone()),
                 #[cfg(windows)]
@@ -187,8 +215,14 @@ pub fn run() {
                 #[cfg(windows)]
                 job,
             });
+            desktop::install_tray(app.handle())?;
+            app.state::<AppState>()
+                .telemetry
+                .start_background(app.handle().clone());
+            desktop::restore_overlay(app.handle());
             Ok(())
         })
+        .on_window_event(desktop::on_window_event)
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started
                 && let Some(state) = webview.try_state::<AppState>()
@@ -197,6 +231,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_settings,
+            update_settings,
             get_static_system_info,
             start_telemetry_stream,
             set_telemetry_interval,
