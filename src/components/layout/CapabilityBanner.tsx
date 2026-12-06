@@ -1,9 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, TriangleAlert } from "lucide-react";
+import { ChevronDown, TriangleAlert, X } from "lucide-react";
 import { relaunchAsAdmin } from "../../services/ipc";
 import { refreshSystemInfo, useTelemetryStore } from "../../stores/telemetryStore";
 
 const installCommand = "winget install -e --id namazso.PawnIO";
+const DISMISS_KEY = "privastica.capabilityBannerDismissed";
+
+function readDismissed(): boolean {
+  try {
+    return sessionStorage.getItem(DISMISS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function PawnIoDialog({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -62,21 +71,42 @@ export function CapabilityBanner() {
   const [expanded, setExpanded] = useState(false);
   const [showInstall, setShowInstall] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [dismissed, setDismissed] = useState(readDismissed);
 
-  if (!capabilities || (capabilities.isElevated && capabilities.pawnIoInstalled)) return null;
+  if (dismissed || !capabilities || (capabilities.isElevated && capabilities.pawnIoInstalled)) return null;
 
   const { isElevated, pawnIoInstalled } = capabilities;
   const title = !isElevated && !pawnIoInstalled ? "Administrator access and PawnIO needed"
     : !isElevated ? "Standard access" : "PawnIO driver missing";
 
+  function dismiss() {
+    setDismissed(true);
+    try {
+      sessionStorage.setItem(DISMISS_KEY, "1");
+    } catch {
+      // Ignore storage failures in restricted contexts.
+    }
+  }
+
   return (
     <section className="capability-banner" aria-label="Hardware access">
-      <button className="capability-toggle" type="button" aria-expanded={expanded} aria-controls="capability-details"
-        onClick={() => setExpanded(!expanded)}>
-        <TriangleAlert size={14} aria-hidden="true" />
-        <span>{title}</span>
-        <ChevronDown size={14} className="capability-chevron" aria-hidden="true" />
-      </button>
+      <div className="capability-header">
+        <button className="capability-toggle" type="button" aria-expanded={expanded} aria-controls="capability-details"
+          onClick={() => setExpanded(!expanded)}>
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span>{title}</span>
+          <ChevronDown size={14} className="capability-chevron" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="capability-dismiss"
+          aria-label="Dismiss hardware access banner for this session"
+          title="Dismiss for this session"
+          onClick={dismiss}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
       <div className="capability-details" id="capability-details" hidden={!expanded}>
         {!isElevated && (
           <div className="capability-row">

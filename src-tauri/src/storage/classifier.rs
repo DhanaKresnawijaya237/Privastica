@@ -109,3 +109,42 @@ pub(super) fn temp_cache(name: &str, is_dir: bool) -> bool {
             || matches!(ascii_lower(name).as_ref(), ".tmp" | ".log")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use FileCategory::*;
+
+    #[test]
+    fn classifies_by_extension_and_ancestry() {
+        for (name, category) in [
+            ("example.EXE", Apps),
+            ("scene.blend", Media),
+            ("weights.safetensors", Dev),
+            ("debug.log", Cache),
+            ("backup.tar.gz", Archives),
+            ("notes.MD", Documents),
+            ("unknown", Other),
+        ] {
+            assert_eq!(
+                std::mem::discriminant(&file_category(name)),
+                std::mem::discriminant(&category)
+            );
+        }
+        assert!(matches!(path_rule("Program Files", true, None), Some(Apps)));
+        assert!(matches!(path_rule("node_modules", true, None), Some(Dev)));
+        assert!(matches!(
+            path_rule("notes.md", false, Some(&Dev)),
+            Some(Dev)
+        ));
+        assert!(matches!(path_rule("Temp", true, None), Some(Cache)));
+        assert!(matches!(
+            path_rule("pagefile.sys", false, None),
+            Some(System)
+        ));
+        assert!(matches!(
+            path_rule("Temp", true, Some(&System)),
+            Some(System)
+        ));
+    }
+}

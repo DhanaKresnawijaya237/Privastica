@@ -329,6 +329,51 @@ mod platform {
     }
 }
 
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_reads_file_entries_and_skips_junctions() {
+        let fixture = std::env::temp_dir().join(format!("privastica-walk-{}", std::process::id()));
+        std::fs::create_dir(&fixture).unwrap();
+        let directory = fixture.join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("original.txt"), b"one disk allocation").unwrap();
+        std::fs::hard_link(directory.join("original.txt"), fixture.join("alias.txt")).unwrap();
+        let junction = directory.join("loop");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&fixture)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success());
+        let identity = verify(&open_path(&fixture, ALL_SHARE).unwrap(), true)
+            .unwrap()
+            .0;
+        let volume = VolumeInfo {
+            total_bytes: 1024,
+            is_ntfs: true,
+            identity,
+        };
+        let cancel = AtomicBool::new(false);
+        let result = scan(&fixture, &volume, &cancel, &ScanProgress::default());
+        std::fs::remove_dir(&junction).unwrap();
+        std::fs::remove_file(directory.join("original.txt")).unwrap();
+        std::fs::remove_file(fixture.join("alias.txt")).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+        std::fs::remove_dir(&fixture).unwrap();
+        let mut index = result.unwrap();
+        index.finish(&cancel).unwrap();
+        assert_eq!(index.len(), 4);
+        assert_eq!(index.file_count(0), 2);
+        assert_eq!(index.sizes[0], 8192);
+        assert!(index.modified_unix.iter().all(|&modified| modified > 0));
+    }
+}
+
 #[cfg(windows)]
 pub(in crate::storage) use platform::{
     ALL_SHARE, READ_SHARE, filetime_unix, open_path, verify, wide,

@@ -737,3 +737,138 @@ impl ForegroundFrames {
             .unwrap_or_else(empty_metrics)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(csv: &str, tracker: &mut ForegroundFrames, now: Instant) {
+        let mut parser = PresentMonCsv::default();
+        for line in csv.lines() {
+            if let Some(frame) = parser.frame(line.as_bytes()) {
+                tracker.push(frame, now);
+            }
+        }
+    }
+
+    #[test]
+    fn parses_reordered_v26_columns_and_missing_values() {
+        let now = Instant::now();
+        let mut tracker = ForegroundFrames::default();
+        tracker.set_foreground(Some(42), now);
+        feed(
+            "\u{feff}GPUBusy,ProcessID,SwapChainAddress,Application,DisplayedTime,CPUStartQPCTime,CPUBusy,GPUTime\r\n\
+             5,42,0x01,game.exe,10,1000,3,6\r\n\
+             99,88,0x01,other.exe,10,1005,3,6\r\n\
+             NA,42,0x01,game.exe,NA,1010,NA,\r\n\
+             7,42,0x01,game.exe,20,1030,,NA\r\n\
+             9,42,0x01,game.exe,10,NA,3,8\r\n\
+             ,42,0x01,game.exe,10,1040,3,9\r\n\
+             NaN,42,0x01,game.exe,10,1050,3,9\r\n\
+             99,42,0x01,game.exe,10,1045,3,9\r\n\
+             99,42,0x01,game.exe,10,2100,3,9",
+            &mut tracker,
+            now,
+        );
+        let fps = tracker.metrics(now);
+        assert_eq!(fps.active_process.as_deref(), Some("game.exe"));
+        assert_eq!(fps.avg_frame_time_ms, Some(12.5));
+        assert_eq!(fps.current_fps, Some(80.0));
+        assert_eq!(fps.one_percent_low_fps, Some(50.0));
+        assert_eq!(fps.gpu_busy_ms, Some(7.0));
+        assert!(
+            tracker
+                .metrics(now + STALE + Duration::from_millis(1))
+                .current_fps
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn accepts_millisecond_and_second_timestamp_headers() {
+        for (header, timestamp) in [
+            ("CPUStartQPCTime", "25"),
+            ("CPUStartTimeInMs", "25"),
+            ("TimeInMs", "25"),
+            ("CPUStartTime", "0.025"),
+        ] {
+            let mut parser = PresentMonCsv::default();
+            let header = format!("Application,ProcessID,{header},MsGPUBusy");
+            assert!(parser.frame(header.as_bytes()).is_none());
+            let row = format!("game.exe,42,{timestamp},5");
+            let frame = parser.frame(row.as_bytes()).unwrap();
+            assert_eq!(frame.start_ms, 25.0);
+        }
+    }
+
+    #[test]
+    fn one_percent_low_averages_the_slowest_frames() {
+        let now = Instant::now();
+        let mut tracker = ForegroundFrames::default();
+        tracker.set_foreground(Some(42), now);
+        let mut csv = String::from(
+            "Application,CPUStartTime,MsGPUBusy,FrameType,ProcessID\ngame.exe,0,NA,Application,42\n",
+        );
+        let mut start_ms = 0;
+        for delta in [10; 198].into_iter().chain([20, 40]) {
+            start_ms += delta;
+            csv.push_str(&format!(
+                "game.exe,{} ,,Application,42\n",
+                f64::from(start_ms) / 1000.0
+            ));
+        }
+        feed(&csv, &mut tracker, now);
+        let fps = tracker.metrics(now);
+        assert_eq!(fps.avg_frame_time_ms, Some(10.2));
+        assert_eq!(fps.one_percent_low_fps, Some(1000.0 / 30.0));
+        assert_eq!(fps.gpu_busy_ms, None);
+    }
+
+    #[test]
+    fn holds_the_game_during_brief_focus_changes() {
+        let now = Instant::now();
+        let mut tracker = ForegroundFrames::default();
+        tracker.set_foreground(Some(42), now);
+        feed(
+            "Application,ProcessID,CPUStartQPCTime,SwapChainAddress,DisplayedTime\n\
+             game.exe,42,1000,0x1,10\n\
+             game.exe,42,1003,0x2,NA\n\
+             game.exe,42,1010,0x1,10\n\
+             game.exe,42,1013,0x2,NA\n\
+             game.exe,42,1020,0x1,10",
+            &mut tracker,
+            now,
+        );
+        assert_eq!(tracker.metrics(now).current_fps, Some(100.0));
+
+        let focus_change = now + Duration::from_millis(250);
+        tracker.set_foreground(Some(18), focus_change);
+        feed(
+            "Application,ProcessID,CPUStartQPCTime\n\
+             explorer.exe,18,1030\n\
+             explorer.exe,18,1060",
+            &mut tracker,
+            focus_change,
+        );
+        assert_eq!(
+            tracker.metrics(focus_change).active_process.as_deref(),
+            Some("game.exe")
+        );
+
+        let end = focus_change + WINDOW;
+        feed(
+            "Application,ProcessID,CPUStartQPCTime,SwapChainAddress\n\
+             game.exe,42,2020,0x1\n\
+             game.exe,42,2030,0x1",
+            &mut tracker,
+            end - Duration::from_secs(1),
+        );
+        assert!(
+            tracker
+                .metrics(end - Duration::from_millis(1))
+                .active_process
+                .is_some()
+        );
+        assert!(tracker.metrics(end).active_process.is_none());
+    }
+}

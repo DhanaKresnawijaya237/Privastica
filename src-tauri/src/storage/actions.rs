@@ -107,6 +107,24 @@ mod platform {
         .any(|protected| name.eq_ignore_ascii_case(protected))
     }
 
+    #[cfg(test)]
+    #[test]
+    fn rejects_ambiguous_paths_and_protects_system_locations() {
+        for name in [
+            "..",
+            "Documents\\media",
+            "archive.zip:stream",
+            "Windows. ",
+            "bad\u{fffd}name",
+        ] {
+            assert!(!valid_component(name));
+        }
+        assert!(valid_component("archive (2).zip"));
+        assert!(protected("WINDOWS"));
+        assert!(protected("Program Files (x86)"));
+        assert!(!protected("User Files"));
+    }
+
     struct GuardedPath {
         path: PathBuf,
         identity: FileIdentity,
@@ -429,4 +447,90 @@ pub(super) fn rescan_folder(
     _: &AtomicBool,
 ) -> Result<StorageSubtreeResponse, String> {
     Err("Storage scanning is available on Windows.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::atomic::AtomicBool};
+
+    use super::*;
+    use crate::contracts::FileCategory;
+    use crate::storage::tests::IDENTITY;
+
+    #[test]
+    fn batch_validates_ids_and_deduplicates_descendants_before_recycling() {
+        let mut index = StorageIndex::new(Path::new("C:\\"), 1000, IDENTITY);
+        let parent = index.add(0, "Mixed", true, 0, 0).unwrap();
+        let directory = index.add(parent, "Videos", true, 0, 0).unwrap();
+        let descendant = index
+            .add(directory, "recording.mp4", false, 100, 0)
+            .unwrap();
+        let outside = index.add(0, "build.rs", false, 50, 0).unwrap();
+        index.add(parent, "notes.txt", false, 10, 0).unwrap();
+        index.finish(&AtomicBool::new(false)).unwrap();
+        let start = index.root_id;
+        assert!(batch_plan(&index, &[]).is_err());
+        assert!(batch_plan(&index, &[start]).is_err());
+        assert!(batch_plan(&index, &[start + directory, u32::MAX]).is_err());
+
+        let (plan, response_parent) = batch_plan(
+            &index,
+            &[
+                start + descendant,
+                start + directory,
+                start + directory,
+                start + outside,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            (plan.as_slice(), response_parent),
+            ([directory, outside].as_slice(), 0)
+        );
+        let result = apply_batch(
+            &mut index,
+            plan.into_iter().map(|node| (node, IDENTITY)),
+            |_, node, _| {
+                if node == directory {
+                    Ok(())
+                } else {
+                    Err("Mock Shell failure.".into())
+                }
+            },
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            "Moved 1 items before the batch stopped. Mock Shell failure."
+        );
+        assert!(index.slot(start + directory).is_err());
+        assert!(index.slot(start + descendant).is_err());
+        assert_eq!((index.sizes[0], index.file_count(0)), (60, 2));
+        assert_eq!(index.children(0), [outside, parent]);
+        assert_eq!(index.category(0), FileCategory::Dev);
+        assert_eq!(index.category(parent), FileCategory::Documents);
+
+        apply_batch(&mut index, [(outside, IDENTITY)], |_, _, _| Ok(())).unwrap();
+        assert_eq!((index.sizes[0], index.file_count(0)), (10, 1));
+    }
+
+    #[test]
+    fn replacing_folder_preserves_sibling_ids_and_invalidates_removed_ids() {
+        let mut index = StorageIndex::new(Path::new("C:\\"), 1000, IDENTITY);
+        let folder = index.add(0, "Temp", true, 0, 0).unwrap();
+        let old = index.add(folder, "old.tmp", false, 10, 0).unwrap();
+        let sibling = index.add(0, "keep.txt", false, 30, 0).unwrap();
+        index.finish(&AtomicBool::new(false)).unwrap();
+        let mut fresh = StorageIndex::new(Path::new("C:\\Temp"), 1000, IDENTITY);
+        fresh.add(0, "updated.md", false, 40, 100).unwrap();
+        fresh.finish(&AtomicBool::new(false)).unwrap();
+
+        index.replace_folder(folder, &fresh).unwrap();
+        assert!(!index.live(old));
+        assert!(index.live(sibling));
+        assert_eq!(index.children(0), [folder, sibling]);
+        let child = index.children(folder)[0];
+        assert_eq!(index.name(child), "updated.md");
+        assert_eq!(index.category(child), FileCategory::Cache);
+        assert_eq!((index.sizes[0], index.file_count(0)), (70, 2));
+    }
 }

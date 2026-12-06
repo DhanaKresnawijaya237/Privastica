@@ -483,3 +483,68 @@ mod process {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn maps_summary_and_keeps_flat_sensors() {
+        let sensor = |id, group, name, kind, value, unit| {
+            json!({"id": id, "hardwareGroup": group, "hardwareName": "Example",
+                "name": name, "sensorType": kind, "value": value, "unit": unit})
+        };
+        let frame = json!({
+            "timestampMs": 42,
+            "sensors": [
+                sensor("/cpu/0/temperature/0", "CPU", "Core (Tctl/Tdie)", "Temperature", 53.0, "°C"),
+                sensor("/cpu/0/power/0", "CPU", "Package", "Power", 60.0, "W"),
+                sensor("/gpu-amd/0/load/0", "GPU", "GPU Core", "Load", 90.0, "%"),
+                sensor("/gpu-amd/0/temperature/7", "GPU", "GPU Hot Spot", "Temperature", 66.0, "°C"),
+                sensor("/gpu-amd/0/data/0", "GPU", "GPU Memory Total", "Data", 8.0, "GiB"),
+                sensor("/gpu-amd/0/control/0", "GPU", "GPU Fan", "Control", 40.0, "%"),
+                sensor("/gpu-amd/1/load/0", "GPU", "GPU Core", "Load", 15.0, "%"),
+            ],
+            "smartDrives": [{"name": "SSD", "deviceId": "PhysicalDrive3", "temperatureC": 33,
+                "healthPct": 90, "status": "Healthy"}],
+            "status": {"ok": true, "isAdmin": false, "sensorCount": 7},
+        });
+        let snapshot = parse_line(&serde_json::to_vec(&frame).unwrap()).unwrap();
+        assert!(snapshot.is_connected(Duration::from_secs(5)));
+        assert_eq!(snapshot.cpu_package_temp_c, Some(53.0));
+        assert_eq!(snapshot.cpu_package_power_w, Some(60.0));
+        assert_eq!(snapshot.sensors.len(), 7);
+        assert_eq!(snapshot.sensors[0].min, 53.0);
+        assert_eq!(snapshot.gpus.len(), 2);
+        assert_eq!(snapshot.gpus[0].hotspot_temp_c, Some(66.0));
+        assert_eq!(snapshot.gpus[0].vram_total_mb, 8192);
+        assert_eq!(snapshot.gpus[0].fan_pct, Some(40.0));
+        assert_eq!(snapshot.gpus[1].usage_pct, 15.0);
+        assert_eq!(
+            snapshot.smart_drives[0].device_id.as_deref(),
+            Some("PhysicalDrive3")
+        );
+        assert!(matches!(
+            snapshot.smart_drives[0].status,
+            SmartStatus::Healthy
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_frames_and_nonfinite_values() {
+        let frame = r#"{"timestampMs":0,"sensors":[{"id":"x","hardwareGroup":"CPU","hardwareName":"y","sensorType":"Temperature","name":"CPU Package","value":VALUE,"unit":"C"}],"smartDrives":[],"status":{"ok":true,"isAdmin":false,"sensorCount":1}}"#;
+        assert!(parse_line(b"truncated{").is_none());
+        for invalid in ["NaN", "Infinity", "-Infinity", "1e999", "null", "\"NaN\""] {
+            assert!(parse_line(frame.replace("VALUE", invalid).as_bytes()).is_none());
+        }
+        assert!(!LhmSnapshot::default().is_connected(Duration::from_secs(5)));
+        assert!(
+            !LhmSnapshot {
+                captured_at: Some(Instant::now() - Duration::from_secs(5)),
+                ..Default::default()
+            }
+            .is_connected(Duration::from_secs(5))
+        );
+    }
+}

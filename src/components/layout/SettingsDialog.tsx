@@ -5,83 +5,166 @@ import { useUiStore, type PollingInterval } from "../../stores/uiStore";
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const opacityTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   const interval = useUiStore((state) => state.pollingIntervalMs);
   const minimize = useUiStore((state) => state.minimizeToTrayOnClose);
   const startup = useUiStore((state) => state.launchOnStartup);
+  const alwaysTrackFps = useUiStore((state) => state.alwaysTrackFps ?? false);
   const overlay = useUiStore((state) => state.overlayEnabled);
   const opacity = useUiStore((state) => state.overlayOpacity);
   const saveSettings = useUiStore((state) => state.saveSettings);
-  const [draft, setDraft] = useState<SettingsPatch>({});
-  const [saving, setSaving] = useState(false);
+
+  const [localOpacity, setLocalOpacity] = useState(opacity);
+  const [savedIndicator, setSavedIndicator] = useState(false);
   const [error, setError] = useState("");
-  const opacityValue = draft.overlayOpacity ?? opacity;
+
+  useEffect(() => {
+    setLocalOpacity(opacity);
+  }, [opacity]);
 
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    return () => { element?.close(); };
+    return () => {
+      clearTimeout(savedTimer.current);
+      clearTimeout(opacityTimer.current);
+      element?.close();
+    };
   }, []);
 
-  function edit(patch: SettingsPatch) {
-    setDraft((previous) => ({ ...previous, ...patch }));
+  function applyPatch(patch: SettingsPatch) {
     setError("");
+    void saveSettings(patch).then(
+      () => {
+        setSavedIndicator(true);
+        clearTimeout(savedTimer.current);
+        savedTimer.current = setTimeout(() => setSavedIndicator(false), 1800);
+      },
+      (reason: unknown) => {
+        setError(String(reason));
+      },
+    );
+  }
+
+  function handleOpacityChange(next: number) {
+    setLocalOpacity(next);
+    clearTimeout(opacityTimer.current);
+    opacityTimer.current = setTimeout(() => {
+      applyPatch({ overlayOpacity: next });
+    }, 150);
   }
 
   return (
-    <dialog className="modal settings-dialog" ref={dialog} aria-labelledby="settings-title"
-      onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}>
-      <form onSubmit={(event) => {
+    <dialog
+      className="modal settings-dialog"
+      ref={dialog}
+      aria-labelledby="settings-title"
+      onCancel={(event) => {
         event.preventDefault();
-        setSaving(true);
-        void saveSettings(draft).then(onClose, (reason: unknown) => {
-          setSaving(false);
-          setError(String(reason));
-        });
-      }}>
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const { top, right, bottom, left } = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+          onClose();
+        }
+      }}
+    >
+      <div className="settings-header">
         <h2 id="settings-title">Settings</h2>
-        <fieldset disabled={saving}>
-          <label className="settings-row">
-            <span>Polling interval</span>
-            <select className="num" value={draft.pollingIntervalMs ?? interval}
-              onChange={(event) => edit({ pollingIntervalMs: Number(event.target.value) as PollingInterval })}>
-              <option value={500}>500 ms</option>
-              <option value={1000}>1 second</option>
-              <option value={2000}>2 seconds</option>
-            </select>
-          </label>
-          <label className="settings-row">
-            <span>Minimize to tray on close</span>
-            <input type="checkbox" checked={draft.minimizeToTrayOnClose ?? minimize} disabled={useMock}
-              onChange={(event) => edit({ minimizeToTrayOnClose: event.target.checked })} />
-          </label>
-          <label className="settings-row">
-            <span>Launch on startup</span>
-            <input type="checkbox" checked={draft.launchOnStartup ?? startup} disabled={useMock}
-              onChange={(event) => edit({ launchOnStartup: event.target.checked })} />
-          </label>
-          <label className="settings-row">
-            <span>Show Mini-Overlay</span>
-            <input type="checkbox" checked={draft.overlayEnabled ?? overlay} disabled={useMock}
-              onChange={(event) => edit({ overlayEnabled: event.target.checked })} />
-          </label>
-          <label className="settings-row">
-            <span>Overlay opacity</span>
-            <span className="settings-opacity">
-              <input type="range" min={0.65} max={1} step={0.01} value={opacityValue} disabled={useMock}
-                onChange={(event) => edit({ overlayOpacity: Number(event.target.value) })} />
-              <output className="num">{Math.round(opacityValue * 100)}%</output>
-            </span>
-          </label>
-        </fieldset>
-        {useMock && <p className="text-xs text-muted">Tray, startup, and overlay controls require the desktop app.</p>}
-        {error && <p className="text-sm text-[var(--rose)]" role="alert">{error}</p>}
-        <div className="settings-actions">
-          <button type="button" className="search-pill" disabled={saving} onClick={onClose}>Close</button>
-          <button type="submit" className="search-pill settings-save" disabled={saving || !Object.keys(draft).length}>
-            {saving ? "Saving…" : "Save settings"}
-          </button>
-        </div>
-      </form>
+        {savedIndicator && (
+          <span className="settings-saved" role="status" aria-live="polite">
+            Saved
+          </span>
+        )}
+      </div>
+
+      <fieldset>
+        <label className="settings-row">
+          <span>Polling interval</span>
+          <select
+            className="num"
+            value={interval}
+            onChange={(event) => applyPatch({ pollingIntervalMs: Number(event.target.value) as PollingInterval })}
+          >
+            <option value={500}>500 ms</option>
+            <option value={1000}>1 second</option>
+            <option value={2000}>2 seconds</option>
+          </select>
+        </label>
+
+        <label className="settings-row">
+          <span>Always track FPS</span>
+          <input
+            type="checkbox"
+            checked={alwaysTrackFps}
+            onChange={(event) => applyPatch({ alwaysTrackFps: event.target.checked })}
+          />
+        </label>
+
+        <label className="settings-row">
+          <span>Minimize to tray on close</span>
+          <input
+            type="checkbox"
+            checked={minimize}
+            disabled={useMock}
+            onChange={(event) => applyPatch({ minimizeToTrayOnClose: event.target.checked })}
+          />
+        </label>
+
+        <label className="settings-row">
+          <span>Launch on startup</span>
+          <input
+            type="checkbox"
+            checked={startup}
+            disabled={useMock}
+            onChange={(event) => applyPatch({ launchOnStartup: event.target.checked })}
+          />
+        </label>
+
+        <label className="settings-row">
+          <span>Show Mini-Overlay</span>
+          <input
+            type="checkbox"
+            checked={overlay}
+            disabled={useMock}
+            onChange={(event) => applyPatch({ overlayEnabled: event.target.checked })}
+          />
+        </label>
+
+        <label className="settings-row">
+          <span>Overlay opacity</span>
+          <span className="settings-opacity">
+            <input
+              type="range"
+              min={0.65}
+              max={1}
+              step={0.01}
+              value={localOpacity}
+              disabled={useMock}
+              onChange={(event) => handleOpacityChange(Number(event.target.value))}
+            />
+            <output className="num">{Math.round(localOpacity * 100)}%</output>
+          </span>
+        </label>
+      </fieldset>
+
+      {useMock && (
+        <p className="text-xs text-muted">Tray, startup, and overlay controls require the desktop app.</p>
+      )}
+      {error && (
+        <p className="mt-2 text-sm text-[var(--rose)]" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="settings-actions">
+        <button type="button" className="search-pill" onClick={onClose}>
+          Close
+        </button>
+      </div>
     </dialog>
   );
 }

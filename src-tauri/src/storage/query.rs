@@ -807,3 +807,287 @@ pub(super) fn now() -> u32 {
             u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX)
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::atomic::AtomicBool};
+
+    use super::*;
+    use crate::storage::tests::IDENTITY;
+
+    fn fixture() -> StorageIndex {
+        let mut index = StorageIndex::new(Path::new("C:\\"), 100_000_000_000, IDENTITY);
+        let project = index.add(0, "project", true, 0, 0).unwrap();
+        let dev = index.add(project, "node_modules", true, 0, 0).unwrap();
+        let nested = index.add(dev, "node_modules", true, 0, 0).unwrap();
+        let dist = index.add(project, "dist", true, 0, 0).unwrap();
+        let outside = index.add(0, "dist", true, 0, 0).unwrap();
+        let cache = index.add(0, "GPUCache", true, 0, 0).unwrap();
+        let now = now();
+        for (dir, name, size, age) in [
+            (project, "package.json", 1, 0),
+            (nested, "library.JS", 10, 10),
+            (dist, "artifact", 20, 40),
+            (outside, "keep.bin", 30, 45),
+            (cache, "cached.tmp", 40, 97),
+            (0, "debug.LOG", 50, 85),
+            (0, "disk.iso", 1 << 30, 215),
+            (0, "ÉTÉ.txt", 50 << 20, 381),
+            (0, "unknown-age", 30, u32::MAX),
+        ] {
+            index
+                .add(
+                    dir,
+                    name,
+                    false,
+                    size,
+                    now.saturating_sub(age.saturating_mul(DAY)),
+                )
+                .unwrap();
+        }
+        index.finish(&AtomicBool::new(false)).unwrap();
+        index
+    }
+
+    #[test]
+    fn groups_exact_recursive_totals_by_category_extension_and_age() {
+        let index = fixture();
+        for (mode, expected) in [
+            (Mode::Category, vec!["Archives", "Documents", "Cache"]),
+            (Mode::Extension, vec![".iso", ".txt", ".js", "No extension"]),
+            (
+                Mode::Age,
+                vec!["< 7d", "7–30d", "1–6mo", "6–12mo", "> 1yr", "Unknown"],
+            ),
+        ] {
+            let view = index
+                .subtree(
+                    index.root_id,
+                    ViewOptions {
+                        mode,
+                        ..ViewOptions::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(view.category_totals.values().sum::<u64>(), index.sizes[0]);
+            assert_eq!(view.category_totals[&FileCategory::Cache], 90);
+            assert_eq!(view.category_totals[&FileCategory::Dev], 40);
+            assert_eq!(
+                view.nodes
+                    .iter()
+                    .skip(1)
+                    .map(|node| node.size_bytes)
+                    .sum::<u64>(),
+                index.sizes[0]
+            );
+            for label in expected {
+                assert!(
+                    view.nodes.iter().any(|node| node.name == label),
+                    "missing {label:?}"
+                );
+            }
+            let bucket = &view.nodes[1];
+            let drill = index.subtree(bucket.id, ViewOptions::default()).unwrap();
+            assert_eq!(drill.nodes[0].size_bytes, bucket.size_bytes);
+            assert!(
+                drill
+                    .nodes
+                    .iter()
+                    .skip(1)
+                    .all(|node| node.parent_id == Some(bucket.id))
+            );
+        }
+    }
+
+    #[test]
+    fn filters_each_bloat_preset_and_counts_nested_caches_once() {
+        let index = fixture();
+        let now = now();
+        let bloat = index.bloat_summary(now);
+        assert_eq!(
+            (bloat.dev_caches.total_bytes, bloat.dev_caches.item_count),
+            (30, 2)
+        );
+        assert_eq!(
+            (bloat.temp_caches.total_bytes, bloat.temp_caches.item_count),
+            (90, 2)
+        );
+        assert_eq!(
+            (bloat.large_files.total_bytes, bloat.large_files.item_count),
+            (1 << 30, 1)
+        );
+        assert_eq!(
+            (bloat.stale_files.total_bytes, bloat.stale_files.item_count),
+            ((1 << 30) + (50 << 20), 2)
+        );
+        assert_eq!(bloat.dev_caches.top_nodes[0].name, "dist");
+        assert_eq!(bloat.temp_caches.top_nodes[0].name, "debug.LOG");
+        for (filter, size, count) in [
+            (Filter::All, index.sizes[0], 9),
+            (Filter::DevCaches, 30, 2),
+            (Filter::TempCaches, 90, 2),
+            (Filter::Large1Gb, 1 << 30, 1),
+            (Filter::Stale6Mo, (1 << 30) + (50 << 20), 2),
+        ] {
+            let response = index
+                .subtree(
+                    index.root_id,
+                    ViewOptions {
+                        filter,
+                        ..ViewOptions::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(response.category_totals.values().sum::<u64>(), size);
+            assert_eq!(
+                (response.nodes[0].size_bytes, response.nodes[0].file_count),
+                (size, count)
+            );
+        }
+        let dev = index.search(index.root_id, "node_modules", 1).unwrap().hits[0]
+            .node
+            .id;
+        let drill = index
+            .subtree(
+                dev,
+                ViewOptions {
+                    filter: Filter::DevCaches,
+                    ..ViewOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(drill.nodes[0].size_bytes, 10);
+    }
+
+    #[test]
+    fn caps_bloat_targets_at_fifteen_and_orders_by_size() {
+        let mut index = StorageIndex::new(Path::new("C:\\"), 10_000, IDENTITY);
+        for bytes in 1..=30 {
+            index
+                .add(0, &format!("{bytes}.log"), false, bytes, 0)
+                .unwrap();
+        }
+        index.finish(&AtomicBool::new(false)).unwrap();
+        let bucket = index.bloat_summary(now()).temp_caches;
+        assert_eq!(
+            (
+                bucket.item_count,
+                bucket.total_bytes,
+                bucket.top_nodes.len()
+            ),
+            (30, 465, 15)
+        );
+        assert_eq!(bucket.top_nodes.first().unwrap().size_bytes, 30);
+        assert_eq!(bucket.top_nodes.last().unwrap().size_bytes, 16);
+    }
+
+    #[test]
+    fn enforces_node_budget_and_reaches_three_levels() {
+        let index = fixture();
+        let options = ViewOptions::new(Some(3), Some(0.0), Some(320), None, None).unwrap();
+        let view = index.subtree(index.root_id, options).unwrap();
+        assert!(view.nodes.iter().any(|entry| entry.name == "artifact"));
+        assert!(!view.nodes.iter().any(|entry| entry.name == "library.JS"));
+        for budget in 1..=12 {
+            let view = index
+                .subtree(index.root_id, ViewOptions { budget, ..options })
+                .unwrap();
+            assert!(view.nodes.len() <= budget);
+            for id in view.nodes.iter().flat_map(|node| &node.children_ids) {
+                assert!(view.nodes.iter().any(|node| node.id == *id));
+            }
+        }
+    }
+
+    #[test]
+    fn collapses_and_drills_into_small_siblings_without_losing_totals() {
+        let mut index = StorageIndex::new(Path::new("C:\\"), 10_000, IDENTITY);
+        index.add(0, "big.iso", false, 9000, 0).unwrap();
+        for number in 0..100 {
+            index
+                .add(0, &format!("{number}.txt"), false, 10, 0)
+                .unwrap();
+        }
+        index.finish(&AtomicBool::new(false)).unwrap();
+        let first = index
+            .subtree(index.root_id, ViewOptions::default())
+            .unwrap();
+        assert_eq!(first.nodes.len(), 3);
+        let group = &first.nodes[2];
+        assert_eq!(
+            (group.name.as_str(), group.size_bytes, group.file_count),
+            ("Other / Small files", 1000, 100)
+        );
+        let drill = index.subtree(group.id, ViewOptions::default()).unwrap();
+        assert_eq!(drill.nodes.len(), VISIBLE_CHILDREN + 2);
+        assert_eq!(drill.breadcrumb.last().unwrap().id, group.id);
+        assert_eq!(drill.nodes[1].parent_id, Some(group.id));
+        let remainder = drill.nodes.last().unwrap();
+        assert_eq!((remainder.size_bytes, remainder.file_count), (400, 40));
+        let last = index.subtree(remainder.id, ViewOptions::default()).unwrap();
+        assert_eq!(last.nodes.len(), 41);
+
+        let collapsed = index
+            .subtree(
+                index.root_id,
+                ViewOptions {
+                    ratio: 1.0,
+                    ..ViewOptions::default()
+                },
+            )
+            .unwrap();
+        let all = collapsed.nodes[1].id;
+        let drill = index
+            .subtree(
+                all,
+                ViewOptions {
+                    ratio: 1.0,
+                    ..ViewOptions::default()
+                },
+            )
+            .unwrap();
+        assert_ne!(drill.nodes.last().unwrap().id, all);
+    }
+
+    #[test]
+    fn searches_deep_names_case_insensitively_and_honors_scope_and_limit() {
+        let index = fixture();
+        let found = index.search(index.root_id, " LIBRARY.js ", 10).unwrap();
+        assert_eq!(found.hits.len(), 1);
+        assert!(
+            found.hits[0]
+                .path
+                .ends_with("node_modules\\node_modules\\library.JS")
+        );
+        assert_eq!(
+            index.search(index.root_id, "été", 10).unwrap().hits[0]
+                .node
+                .name,
+            "ÉTÉ.txt"
+        );
+        let aliases = index.search(index.root_id, "dist", 1).unwrap();
+        assert_eq!(aliases.hits.len(), 1);
+        assert!(aliases.truncated);
+        let outside = index
+            .children(0)
+            .iter()
+            .find(|&&node| index.name(node) == "dist")
+            .unwrap();
+        assert!(
+            index
+                .search(index.root_id + outside, "library", 10)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        assert_eq!(
+            index
+                .search(index.root_id + outside, "keep", 10)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        assert!(index.search(u32::MAX, "keep", 10).is_err());
+    }
+}

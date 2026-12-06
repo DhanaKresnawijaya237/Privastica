@@ -203,3 +203,15 @@ fn rounded_refresh_hz(numerator: u32, denominator: u32) -> f64 {
     }
     (f64::from(numerator) / f64::from(denominator) * 100.0).round() / 100.0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_fractional_refresh_without_truncating() {
+        assert_eq!(rounded_refresh_hz(60_000, 1001), 59.94);
+        assert_eq!(rounded_refresh_hz(144_000, 1000), 144.0);
+        assert_eq!(rounded_refresh_hz(144_000, 0), 0.0);
+    }
+}

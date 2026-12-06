@@ -530,3 +530,34 @@ impl SensorRanges {
         self.values.clear();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::SensorType;
+
+    #[test]
+    fn reset_restarts_sensor_range_at_next_sample() {
+        let mut ranges = SensorRanges::default();
+        let mut readings = vec![SensorReading {
+            id: "cpu-temperature".to_owned(),
+            hardware_group: "CPU".to_owned(),
+            hardware_name: "CPU".to_owned(),
+            sensor_type: SensorType::Temperature,
+            name: "Package".to_owned(),
+            value: 30.0,
+            min: 0.0,
+            max: 0.0,
+            unit: "C".to_owned(),
+        }];
+        ranges.update(&mut readings);
+        readings[0].value = 45.0;
+        ranges.update(&mut readings);
+        assert_eq!((readings[0].min, readings[0].max), (30.0, 45.0));
+
+        ranges.reset();
+        readings[0].value = 35.0;
+        ranges.update(&mut readings);
+        assert_eq!((readings[0].min, readings[0].max), (35.0, 35.0));
+    }
+}

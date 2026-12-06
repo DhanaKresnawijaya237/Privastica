@@ -590,4 +590,23 @@ impl StorageIndex {
         self.reroll(HashSet::from([node]), HashSet::from([node]));
         Ok(())
     }
+
+    #[cfg(test)]
+    pub fn retained_bytes(&self) -> usize {
+        self.names_blob.capacity()
+            + self.name_offset.capacity() * 4
+            + self.name_len.capacity() * 2
+            + self.parents.capacity() * 4
+            + self.sizes.capacity() * 8
+            + self.file_counts.capacity() * 4
+            + self.modified_unix.capacity() * 4
+            + self.flags_and_cat.capacity()
+            + self.children_offset.capacity() * 4
+            + self.children_flat.capacity() * 4
+            + self.directory_rows.bits.capacity() * 8
+            + self.directory_rows.prefix_counts.capacity() * 4
+            + self.mft.as_ref().map_or(0, |mft| {
+                mft.mft_to_node.capacity() * 4 + mft.sequences.capacity() * 2
+            })
+    }
 }

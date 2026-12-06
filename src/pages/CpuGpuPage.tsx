@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { MetricBar } from "../components/charts/MetricBar";
 import { UPlotAreaChart, type ChartSeries } from "../components/charts/UPlotAreaChart";
 import { MetricCard } from "../components/layout/MetricCard";
+import { TelemetryValue } from "../components/layout/TelemetryValue";
+import type { DriverInfo } from "../contracts/system";
 import { useCpuTelemetry, useGpuList, useStaticSystemInfo } from "../stores/telemetryStore";
+import { formatBinaryMb, formatClock, formatCount, formatPower, formatTemp } from "../utils/format";
 
 const pill = "status-tag cursor-pointer hover:border-[var(--border-hover)] aria-pressed:border-[var(--sky)] aria-pressed:text-[var(--sky)]";
 const select = "status-tag cursor-pointer bg-[var(--bg-inset)] text-[var(--text-secondary)]";
@@ -15,22 +18,76 @@ const cpuCharts = {
 type CpuChart = keyof typeof cpuCharts;
 const gpuCharts = {
   Temperatures: { metrics: ["tempC", "hotspotTempC"], labels: ["GPU", "Hotspot"], unit: "°C" },
-  VRAM: { metrics: ["vramUsedMb"], labels: ["VRAM used"], unit: "GB", multiplier: 1 / 1024 },
+  VRAM: { metrics: ["vramUsedMb"], labels: ["VRAM used"], unit: "GiB", multiplier: 1 / 1024 },
   "Core clock": { metrics: ["coreClockMhz"], labels: ["Core clock"], unit: "GHz", multiplier: 0.001 },
   Power: { metrics: ["powerW"], labels: ["Power"], unit: "W" },
 } as const;
 type GpuChart = keyof typeof gpuCharts;
 
-export function TelemetryValue({ value, unit = "", digits = 1, unavailable = "No reading reported." }: {
-  value?: number | null;
-  unit?: string;
-  digits?: number;
-  unavailable?: string;
-}) {
-  if (value == null || !Number.isFinite(value)) {
-    return <span className="num text-[var(--text-caption)]" title={unavailable} aria-label={unavailable} role="img">—</span>;
+const VENDOR_KEYWORDS: readonly (readonly string[])[] = [
+  ["nvidia", "geforce", "quadro", "rtx", "gtx"],
+  ["amd", "radeon", "ati"],
+  ["intel", "arc", "uhd", "iris"],
+];
+
+function normalizeGpuName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\((?:r|tm|c)\)/g, " ")
+    .replace(/\b(?:laptop\s+gpu|mobile|series|graphics|adapter|controller|corporation|inc)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function matchGpuDriver(gpuName: string, drivers?: readonly DriverInfo[]): DriverInfo | undefined {
+  if (!drivers?.length) return undefined;
+  const displayDrivers = drivers.filter((d) => d.deviceClass.toLowerCase() === "display");
+  if (!displayDrivers.length) return undefined;
+
+  const targetNorm = normalizeGpuName(gpuName);
+  if (!targetNorm) return displayDrivers.length === 1 ? displayDrivers[0] : undefined;
+
+  // 1. Exact normalized match
+  const exact = displayDrivers.find((d) => normalizeGpuName(d.deviceName) === targetNorm);
+  if (exact) return exact;
+
+  // 2. Substring match on normalized names
+  const substring = displayDrivers.find((d) => {
+    const norm = normalizeGpuName(d.deviceName);
+    return norm.length > 0 && (norm.includes(targetNorm) || targetNorm.includes(norm));
+  });
+  if (substring) return substring;
+
+  // 3. Token overlap (pick best match with >= 2 shared tokens)
+  const targetTokens = new Set(targetNorm.split(" ").filter((t) => t.length > 1));
+  let bestDriver: DriverInfo | undefined;
+  let bestScore = 0;
+  for (const driver of displayDrivers) {
+    const tokens = normalizeGpuName(driver.deviceName).split(" ").filter((t) => t.length > 1);
+    let score = 0;
+    for (const token of tokens) {
+      if (targetTokens.has(token)) score++;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestDriver = driver;
+    }
   }
-  return <span className="num">{value.toFixed(digits)}{unit === "%" ? unit : unit ? ` ${unit}` : ""}</span>;
+  if (bestDriver && bestScore >= 2) return bestDriver;
+
+  // 4. Fallback to vendor match if exactly one display driver matches that vendor
+  const gpuLower = gpuName.toLowerCase();
+  for (const group of VENDOR_KEYWORDS) {
+    if (group.some((kw) => gpuLower.includes(kw))) {
+      const vendorMatches = displayDrivers.filter((d) => {
+        const text = `${d.deviceName} ${d.provider}`.toLowerCase();
+        return group.some((kw) => text.includes(kw));
+      });
+      if (vendorMatches.length === 1) return vendorMatches[0];
+    }
+  }
+
+  return undefined;
 }
 
 function CpuSection() {
@@ -38,6 +95,10 @@ function CpuSection() {
   const system = useStaticSystemInfo();
   const [chart, setChart] = useState<CpuChart>("Package temperature");
   const { unit, ...line } = cpuCharts[chart];
+  const secondarySeries = useMemo<readonly ChartSeries[]>(
+    () => [{ ...line, label: chart }],
+    [chart],
+  );
   const sensorUnavailable = system?.capabilities.lhmConnected
     ? "The CPU package sensor did not report a reading."
     : "CPU package readings require access to the hardware sensors through LibreHardwareMonitor.";
@@ -47,9 +108,9 @@ function CpuSection() {
       <MetricCard title="CPU" subtitle={system?.cpuModel ?? "Waiting for system information"} className="span-7"
         value={<TelemetryValue value={cpu?.totalUsagePct} unit="%" />} secondary={
           <>
-            <div className="metric-sub"><span className="metric-sub-val"><TelemetryValue value={cpu && cpu.clockMhz / 1000} unit="GHz" digits={2} /></span><span className="metric-sub-lbl">Clock</span></div>
-            <div className="metric-sub"><span className="metric-sub-val"><TelemetryValue value={cpu?.packageTempC} unit="°C" unavailable={sensorUnavailable} /></span><span className="metric-sub-lbl">Package</span></div>
-            <div className="metric-sub"><span className="metric-sub-val"><TelemetryValue value={cpu?.packagePowerW} unit="W" unavailable={sensorUnavailable} /></span><span className="metric-sub-lbl">Power</span></div>
+            <div className="metric-sub"><span className="metric-sub-val"><TelemetryValue value={cpu?.clockMhz} formatter={(v) => formatClock(v, 2)} /></span><span className="metric-sub-lbl">Clock</span></div>
+            <div className="metric-sub"><span className="metric-sub-val"><TelemetryValue value={cpu?.packageTempC} formatter={(v) => formatTemp(v, 1)} unavailable={sensorUnavailable} /></span><span className="metric-sub-lbl">Package</span></div>
+            <div className="metric-sub"><span className="metric-sub-val"><TelemetryValue value={cpu?.packagePowerW} formatter={(v) => formatPower(v, 1)} unavailable={sensorUnavailable} /></span><span className="metric-sub-lbl">Power</span></div>
           </>
         }>
         <h3 className="card-title">Utilization</h3>
@@ -60,11 +121,11 @@ function CpuSection() {
             {Object.keys(cpuCharts).map((name) => <option key={name}>{name}</option>)}
           </select>
         </div>
-        <UPlotAreaChart label={`CPU ${chart.toLowerCase()} history`} unit={unit} series={[{ ...line, label: chart }]} height={140} />
+        <UPlotAreaChart label={`CPU ${chart.toLowerCase()} history`} unit={unit} series={secondarySeries} height={140} />
       </MetricCard>
 
       <MetricCard title="Core utilization" subtitle="Individual readings reported by the CPU"
-        status={cpu?.coreUsagesPct.length ? <span className="num">{cpu.coreUsagesPct.length} readings</span> : undefined} className="span-5">
+        status={cpu?.coreUsagesPct.length ? <span className="num">{formatCount(cpu.coreUsagesPct.length)} readings</span> : undefined} className="span-5">
         {cpu?.coreUsagesPct.length ? (
           <ul aria-label="Per-core CPU utilization" className="grid grid-cols-[repeat(auto-fit,minmax(64px,1fr))] gap-2">
             {cpu.coreUsagesPct.map((usage, index) => {
@@ -90,10 +151,30 @@ function GpuSection() {
   const [gpuId, setGpuId] = useState("");
   const [chart, setChart] = useState<GpuChart>("Temperatures");
   const gpu = gpus.find(({ id }) => id === gpuId) ?? gpus[0];
+  const activeGpuId = gpu?.id;
+
+  const configuration = gpuCharts[chart];
+  const utilSeries = useMemo<readonly ChartSeries[]>(
+    () => (activeGpuId ? [{ metric: ["gpu", activeGpuId, "usagePct"], label: "Utilization" }] : []),
+    [activeGpuId],
+  );
+  const metricSeries = useMemo<readonly ChartSeries[]>(
+    () => (activeGpuId ? configuration.metrics.map((metric, index) => ({
+      metric: ["gpu", activeGpuId, metric],
+      label: configuration.labels[index],
+      multiplier: "multiplier" in configuration ? configuration.multiplier : undefined,
+      color: index === 0 ? "var(--emerald)" : "var(--amber)",
+    })) : []),
+    [activeGpuId, configuration],
+  );
+
+  const driver = useMemo(
+    () => (gpu ? matchGpuDriver(gpu.name, drivers) : undefined),
+    [gpu?.name, drivers],
+  );
+
   if (!gpu) return <MetricCard title="Graphics" className="span-12"><p className="card-hw">No graphics telemetry available.</p></MetricCard>;
 
-  const driver = drivers?.find(({ deviceClass, deviceName }) =>
-    deviceClass.toLowerCase() === "display" && deviceName.toLowerCase() === gpu.name.toLowerCase());
   const readings = [
     { label: "Utilization", value: gpu.usagePct, unit: "%" },
     { label: "GPU temperature", value: gpu.tempC, unit: "°C" },
@@ -104,13 +185,6 @@ function GpuSection() {
     { label: "Fan speed", value: gpu.fanRpm, unit: "RPM", digits: 0 },
     { label: "Fan duty", value: gpu.fanPct, unit: "%" },
   ];
-  const configuration = gpuCharts[chart];
-  const series: ChartSeries[] = configuration.metrics.map((metric, index) => ({
-    metric: ["gpu", gpu.id, metric],
-    label: configuration.labels[index],
-    multiplier: "multiplier" in configuration ? configuration.multiplier : undefined,
-    color: index === 0 ? "var(--emerald)" : "var(--amber)",
-  }));
   const unavailable = "This adapter did not report this sensor.";
 
   return (
@@ -136,7 +210,9 @@ function GpuSection() {
         <div className="gpu-unit-top">
           <span className="gpu-name">VRAM</span>
           <span className="gpu-val num">
-            <TelemetryValue value={gpu.vramUsedMb / 1024} /> / <TelemetryValue value={gpu.vramTotalMb > 0 ? gpu.vramTotalMb / 1024 : null} unit="GB" />
+            <TelemetryValue value={gpu.vramUsedMb} formatter={(v) => formatBinaryMb(v, 1)} />
+            {" / "}
+            <TelemetryValue value={gpu.vramTotalMb > 0 ? gpu.vramTotalMb : null} formatter={(v) => formatBinaryMb(v, 1)} />
           </span>
         </div>
         <MetricBar label="VRAM used" value={gpu.vramUsedMb} max={gpu.vramTotalMb} tone="emerald" />
@@ -144,7 +220,7 @@ function GpuSection() {
       <div className="grid gap-5 md:grid-cols-2">
         <div className="min-w-0">
           <h3 className="card-title flex min-h-6 items-center">Utilization</h3>
-          <UPlotAreaChart label={`${gpu.name} utilization history`} series={[{ metric: ["gpu", gpu.id, "usagePct"], label: "Utilization" }]}
+          <UPlotAreaChart label={`${gpu.name} utilization history`} series={utilSeries}
             unit="%" range={[0, 100]} height={178} />
         </div>
         <div className="min-w-0">
@@ -154,7 +230,7 @@ function GpuSection() {
               {Object.keys(gpuCharts).map((name) => <option key={name}>{name}</option>)}
             </select>
           </div>
-          <UPlotAreaChart label={`${gpu.name} ${chart.toLowerCase()} history`} series={series} unit={configuration.unit} height={178} />
+          <UPlotAreaChart label={`${gpu.name} ${chart.toLowerCase()} history`} series={metricSeries} unit={configuration.unit} height={178} />
         </div>
       </div>
     </MetricCard>

@@ -6,7 +6,10 @@ pub mod telemetry;
 
 use std::sync::Arc;
 
-use contracts::{StaticSystemInfo, StorageScanEvent, StorageSubtreeResponse, TelemetryFrame};
+use contracts::{
+    BloatSummary, StaticSystemInfo, StorageFilterPreset, StorageGroupBy, StorageScanEvent,
+    StorageSearchResponse, StorageSubtreeResponse, TelemetryFrame,
+};
 use settings::{Settings, SettingsPatch, SettingsStore};
 use storage::Storage;
 use tauri::{
@@ -99,16 +102,36 @@ fn reset_sensor_minmax(state: State<'_, AppState>) -> Result<(), String> {
 async fn scan_drive(
     state: State<'_, AppState>,
     drive: String,
+    force_full: Option<bool>,
     on_event: Channel<StorageScanEvent>,
 ) -> Result<(), String> {
-    state
-        .storage
-        .scan_drive(&drive, move |event| on_event.send(event).is_ok())
+    state.storage.scan_drive_with_options(
+        &drive,
+        force_full.unwrap_or(false),
+        move |event| on_event.send(event).is_ok(),
+    )
 }
 
 #[tauri::command]
 fn cancel_scan(state: State<'_, AppState>, drive: String) -> Result<(), String> {
     state.storage.cancel_scan(&drive)
+}
+
+#[tauri::command]
+fn evict_drive_index(state: State<'_, AppState>, drive: String) -> Result<(), String> {
+    state.storage.evict_drive_index(&drive)
+}
+
+#[tauri::command]
+async fn rescan_folder(
+    state: State<'_, AppState>,
+    drive: String,
+    node_id: u32,
+) -> Result<StorageSubtreeResponse, String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || storage.rescan_folder(&drive, node_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -118,13 +141,50 @@ async fn get_storage_subtree(
     node_id: u32,
     max_depth: u8,
     min_ratio: f64,
+    max_nodes: Option<usize>,
+    group_by: Option<StorageGroupBy>,
+    filter_preset: Option<StorageFilterPreset>,
 ) -> Result<StorageSubtreeResponse, String> {
     let storage = state.storage.clone();
     tokio::task::spawn_blocking(move || {
-        storage.get_storage_subtree(&drive, node_id, Some(max_depth), Some(min_ratio))
+        storage.get_storage_subtree_with_options(
+            &drive,
+            node_id,
+            Some(max_depth),
+            Some(min_ratio),
+            max_nodes,
+            group_by,
+            filter_preset,
+        )
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn get_bloat_summary(
+    state: State<'_, AppState>,
+    drive: String,
+) -> Result<BloatSummary, String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || storage.get_bloat_summary(&drive))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn search_storage(
+    state: State<'_, AppState>,
+    drive: String,
+    root_id: u32,
+    query: String,
+    limit: Option<usize>,
+) -> Result<StorageSearchResponse, String> {
+    let storage = state.storage.clone();
+    let max_hits = limit.unwrap_or(50);
+    tokio::task::spawn_blocking(move || storage.search_storage(&drive, root_id, &query, max_hits))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -145,6 +205,20 @@ async fn move_to_recycle_bin(
     tokio::task::spawn_blocking(move || storage::move_to_recycle_bin(&storage, &drive, node_id))
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn move_many_to_recycle_bin(
+    state: State<'_, AppState>,
+    drive: String,
+    node_ids: Vec<u32>,
+) -> Result<StorageSubtreeResponse, String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || {
+        storage::move_many_to_recycle_bin(&storage, &drive, &node_ids)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(windows)]
@@ -271,9 +345,14 @@ pub fn run() {
             reset_sensor_minmax,
             scan_drive,
             cancel_scan,
+            evict_drive_index,
+            rescan_folder,
             get_storage_subtree,
+            get_bloat_summary,
+            search_storage,
             reveal_in_explorer,
             move_to_recycle_bin,
+            move_many_to_recycle_bin,
             relaunch_as_admin,
         ])
         .build(tauri::generate_context!())

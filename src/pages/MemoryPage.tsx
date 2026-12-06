@@ -1,8 +1,9 @@
 import { UPlotAreaChart, type ChartSeries } from "../components/charts/UPlotAreaChart";
 import { MetricCard } from "../components/layout/MetricCard";
+import { TelemetryValue } from "../components/layout/TelemetryValue";
 import type { MemoryMetrics } from "../contracts/telemetry";
 import { memoryUsedPct, useMemoryTelemetry, useStaticSystemInfo } from "../stores/telemetryStore";
-import { TelemetryValue } from "./CpuGpuPage";
+import { formatBinaryMb, formatCount } from "../utils/format";
 
 const memorySeries: readonly ChartSeries[] = [{ metric: "memoryUsedPct", label: "Physical memory in use" }];
 
@@ -33,7 +34,7 @@ export function MemoryAllocation({ memory, compact = false }: { memory: MemoryMe
         {categories.map(({ label, value, color }) => (
           <div className="mem-stat" key={label}>
             <dt className="mem-stat-lbl"><span className="swatch" style={{ background: color }} />{label}</dt>
-            <dd className="mem-stat-val"><TelemetryValue value={value / 1024} unit="GB" /></dd>
+            <dd className="mem-stat-val"><TelemetryValue value={value} formatter={(v) => formatBinaryMb(v, 1)} /></dd>
           </div>
         ))}
       </dl>
@@ -45,7 +46,7 @@ function MemoryOverview() {
   const memory = useMemoryTelemetry();
   return (
     <MetricCard title="Physical memory" className="span-12"
-      value={<><TelemetryValue value={memory && memory.usedMb / 1024} />{memory && <span className="metric-unit">/ <TelemetryValue value={memory.totalMb / 1024} unit="GB" /></span>}</>}
+      value={<><TelemetryValue value={memory && memory.usedMb / 1024} />{memory && <span className="metric-unit">/ <TelemetryValue value={memory.totalMb} formatter={(v) => formatBinaryMb(v, 1)} /></span>}</>}
       status={memory ? <TelemetryValue value={memoryUsedPct(memory.usedMb, memory.totalMb)} unit="%" /> : undefined}>
       {memory ? (
         <div className="grid gap-6 md:grid-cols-2">
@@ -54,9 +55,9 @@ function MemoryOverview() {
             <p className="card-hw mt-3">Cached memory is included in the total available.</p>
           </div>
           <dl className="grid grid-cols-2 gap-2 self-end sm:grid-cols-3">
-            <div className="mem-stat"><dt className="mem-stat-lbl">Total available</dt><dd className="mem-stat-val"><TelemetryValue value={memory.availableMb / 1024} unit="GB" /></dd></div>
-            <div className="mem-stat"><dt className="mem-stat-lbl">Committed</dt><dd className="mem-stat-val"><TelemetryValue value={memory.committedMb / 1024} unit="GB" /></dd></div>
-            <div className="mem-stat"><dt className="mem-stat-lbl">Pagefile used</dt><dd className="mem-stat-val"><TelemetryValue value={memory.swapUsedMb / 1024} unit="GB" digits={2} /></dd></div>
+            <div className="mem-stat"><dt className="mem-stat-lbl">Total available</dt><dd className="mem-stat-val"><TelemetryValue value={memory.availableMb} formatter={(v) => formatBinaryMb(v, 1)} /></dd></div>
+            <div className="mem-stat"><dt className="mem-stat-lbl">Committed</dt><dd className="mem-stat-val"><TelemetryValue value={memory.committedMb} formatter={(v) => formatBinaryMb(v, 1)} /></dd></div>
+            <div className="mem-stat"><dt className="mem-stat-lbl">Pagefile used</dt><dd className="mem-stat-val"><TelemetryValue value={memory.swapUsedMb} formatter={(v) => formatBinaryMb(v, 2)} /></dd></div>
           </dl>
         </div>
       ) : <p className="card-hw">Waiting for memory telemetry.</p>}
@@ -68,7 +69,7 @@ function MemoryModules() {
   const modules = useStaticSystemInfo()?.memoryModules;
   return (
     <MetricCard title="Physical memory modules" className="span-5"
-      status={modules?.length ? <span className="num">{modules.length} installed</span> : undefined}>
+      status={modules?.length ? <span className="num">{formatCount(modules.length)} installed</span> : undefined}>
       {modules?.length ? (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -81,7 +82,7 @@ function MemoryModules() {
               {modules.map((module, index) => (
                 <tr key={`${module.slot}-${index}`} className="border-t border-[var(--border-hairline)]">
                   <th scope="row" className="num px-2 py-3 font-medium">{module.slot || "—"}</th>
-                  <td className="px-2 py-3 text-right whitespace-nowrap"><TelemetryValue value={module.capacityMb / 1024} unit="GB" /></td>
+                  <td className="px-2 py-3 text-right whitespace-nowrap"><TelemetryValue value={module.capacityMb} formatter={(v) => formatBinaryMb(v, 0)} /></td>
                   <td className="px-2 py-3 text-right whitespace-nowrap"><TelemetryValue value={module.speedMhz} unit="MT/s" digits={0} /></td>
                   <td className="px-2 py-3">{module.manufacturer || "—"}</td>
                 </tr>

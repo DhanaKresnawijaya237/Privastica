@@ -335,3 +335,82 @@ mod platform {
 
 #[cfg(windows)]
 pub(super) use platform::sync;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+
+    use crate::contracts::FileCategory;
+    use crate::storage::{arena::MftLookup, tests::IDENTITY};
+
+    fn entry(parent: u64, name: &str, is_dir: bool, bytes: u64) -> Option<Entry> {
+        Some(Entry {
+            parent,
+            name: name.into(),
+            is_dir,
+            bytes,
+            modified: 120,
+        })
+    }
+
+    #[test]
+    fn patches_renames_moves_resizes_removals_and_parent_out_of_order_creation() {
+        let mut index = StorageIndex::new(Path::new("C:\\"), 1000, IDENTITY);
+        let old = index.add(0, "old", true, 0, 0).unwrap();
+        let file = index.add(old, "logo.png", false, 10, 0).unwrap();
+        let removed = index.add(old, "removed.txt", false, 4, 0).unwrap();
+        let mut lookup = MftLookup::default();
+        for (node, reference) in [(0, 5), (old, 6), (file, 7), (removed, 8)] {
+            lookup.insert(node, reference);
+        }
+        index.mft = Some(lookup);
+        index.finish(&AtomicBool::new(false)).unwrap();
+        let root = index.root_id;
+        let reused = (1 << 48) | 8;
+
+        patch(
+            &mut index,
+            HashMap::from([
+                (6, None),
+                (7, entry(9, "banner.png", false, 20)),
+                (8, None),
+                (reused, entry(9, "new.md", false, 5)),
+                (9, entry(5, "Temp", true, 0)),
+            ]),
+        )
+        .unwrap();
+        let lookup = index.mft.as_ref().unwrap();
+        let temp = lookup.slot(9).unwrap();
+        let fresh = lookup.slot(reused).unwrap();
+        assert_eq!(lookup.slot(8), None);
+        assert_eq!(index.slot(root + file).unwrap(), file);
+        assert!(index.slot(root + old).is_err());
+        assert!(index.slot(root + removed).is_err());
+        assert_eq!(index.children(temp), [file, fresh]);
+        assert_eq!(index.children(0), [temp]);
+        assert_eq!(index.sizes[0], 25);
+        assert_eq!(index.file_count(0), 2);
+        assert_eq!(index.name(file), "banner.png");
+        assert_eq!(index.category(file), FileCategory::Cache);
+        assert_eq!(index.modified_unix[file as usize], 120);
+    }
+
+    #[test]
+    fn rejects_unresolvable_or_cyclic_deltas_without_mutating_the_index() {
+        let mut index = StorageIndex::new(Path::new("C:\\"), 1000, IDENTITY);
+        let mut lookup = MftLookup::default();
+        lookup.insert(0, 5);
+        index.mft = Some(lookup);
+        index.finish(&AtomicBool::new(false)).unwrap();
+        for changes in [
+            HashMap::from([(7, entry(99, "lost", false, 70))]),
+            HashMap::from([(7, entry(8, "a", true, 0)), (8, entry(7, "b", true, 0))]),
+        ] {
+            assert!(patch(&mut index, changes).is_err());
+            assert_eq!(index.len(), 1);
+            assert!(index.children(0).is_empty());
+        }
+    }
+}

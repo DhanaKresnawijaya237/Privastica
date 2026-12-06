@@ -1,6 +1,13 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { defaultSettings, type SettingsPatch, type UserSettings } from "../contracts/settings";
-import type { StorageScanEvent, StorageSubtreeResponse } from "../contracts/storage";
+import type {
+  BloatSummary,
+  StorageFilterPreset,
+  StorageGroupBy,
+  StorageScanEvent,
+  StorageSearchResponse,
+  StorageSubtreeResponse,
+} from "../contracts/storage";
 import type { StaticSystemInfo } from "../contracts/system";
 import type { TelemetryFrame } from "../contracts/telemetry";
 import * as mock from "./mockProvider";
@@ -60,12 +67,27 @@ export async function resetSensorMinmax(): Promise<void> {
   return invoke("reset_sensor_minmax");
 }
 
+export interface ScanDriveOptions {
+  forceFull?: boolean;
+}
+
+export interface StorageSubtreeOptions {
+  maxNodes?: number;
+  groupBy?: StorageGroupBy;
+  filterPreset?: StorageFilterPreset;
+}
+
 export async function scanDrive(
   drive: string,
   onEvent: (event: StorageScanEvent) => void,
+  options?: ScanDriveOptions,
 ): Promise<void> {
-  if (useMock) return mock.scanDrive(drive, onEvent);
-  return invoke("scan_drive", { drive, onEvent: new Channel(onEvent) });
+  if (useMock) return mock.scanDrive(drive, onEvent, options?.forceFull);
+  return invoke("scan_drive", {
+    drive,
+    forceFull: options?.forceFull,
+    onEvent: new Channel(onEvent),
+  });
 }
 
 export async function cancelScan(drive: string): Promise<void> {
@@ -73,14 +95,50 @@ export async function cancelScan(drive: string): Promise<void> {
   return invoke("cancel_scan", { drive });
 }
 
+export async function evictDriveIndex(drive: string): Promise<void> {
+  if (useMock) return mock.evictDriveIndex(drive);
+  return invoke("evict_drive_index", { drive });
+}
+
+export async function rescanFolder(drive: string, nodeId: number): Promise<StorageSubtreeResponse> {
+  if (useMock) return mock.rescanFolder(drive, nodeId);
+  return invoke("rescan_folder", { drive, nodeId });
+}
+
 export async function getStorageSubtree(
   drive: string,
   nodeId: number,
   maxDepth = 2,
   minRatio = 0.003,
+  options?: StorageSubtreeOptions,
 ): Promise<StorageSubtreeResponse> {
-  if (useMock) return mock.getStorageSubtree(drive, nodeId, maxDepth, minRatio);
-  return invoke("get_storage_subtree", { drive, nodeId, maxDepth, minRatio });
+  if (useMock) {
+    return mock.getStorageSubtree(drive, nodeId, maxDepth, minRatio, options);
+  }
+  return invoke("get_storage_subtree", {
+    drive,
+    nodeId,
+    maxDepth,
+    minRatio,
+    maxNodes: options?.maxNodes,
+    groupBy: options?.groupBy,
+    filterPreset: options?.filterPreset,
+  });
+}
+
+export async function getBloatSummary(drive: string): Promise<BloatSummary> {
+  if (useMock) return mock.getBloatSummary(drive);
+  return invoke("get_bloat_summary", { drive });
+}
+
+export async function searchStorage(
+  drive: string,
+  rootId: number,
+  query: string,
+  limit = 50,
+): Promise<StorageSearchResponse> {
+  if (useMock) return mock.searchStorage(drive, rootId, query, limit);
+  return invoke("search_storage", { drive, rootId, query, limit });
 }
 
 export async function revealInExplorer(path: string): Promise<void> {
@@ -91,6 +149,14 @@ export async function revealInExplorer(path: string): Promise<void> {
 export async function moveToRecycleBin(drive: string, nodeId: number): Promise<StorageSubtreeResponse> {
   if (useMock) return mock.moveToRecycleBin(drive, nodeId);
   return invoke("move_to_recycle_bin", { drive, nodeId });
+}
+
+export async function moveManyToRecycleBin(
+  drive: string,
+  nodeIds: number[],
+): Promise<StorageSubtreeResponse> {
+  if (useMock) return mock.moveManyToRecycleBin(drive, nodeIds);
+  return invoke("move_many_to_recycle_bin", { drive, nodeIds });
 }
 
 export async function relaunchAsAdmin(): Promise<void> {

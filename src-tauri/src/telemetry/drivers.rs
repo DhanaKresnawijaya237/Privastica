@@ -282,3 +282,19 @@ mod windows_inventory {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_cim_date_and_rejects_unknown_dates() {
+        assert_eq!(
+            driver_date("20240229000000.000000+000").as_deref(),
+            Some("2024-02-29")
+        );
+        assert_eq!(driver_date("20230229000000.000000+000"), None);
+        assert_eq!(driver_date("********000000.000000+000"), None);
+        assert_eq!(driver_date(""), None);
+    }
+}

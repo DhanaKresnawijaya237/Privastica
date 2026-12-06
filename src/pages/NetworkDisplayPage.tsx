@@ -1,13 +1,15 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Monitor } from "lucide-react";
 import { MetricBar } from "../components/charts/MetricBar";
 import { UPlotAreaChart, type ChartSeries } from "../components/charts/UPlotAreaChart";
 import { MetricCard } from "../components/layout/MetricCard";
+import { TelemetryValue } from "../components/layout/TelemetryValue";
 import type { NetworkMetrics } from "../contracts/telemetry";
 import { telemetryHistory, useFpsTelemetry, useNetworkList, useStaticSystemInfo } from "../stores/telemetryStore";
-import { TelemetryValue } from "./CpuGpuPage";
+import { useUiStore } from "../stores/uiStore";
+import { formatCount } from "../utils/format";
 
-const units = { "KB/s": 1 / 1000, "MB/s": 1 / 1e6, Mbps: 8 / 1e6 };
+const units = { Mbps: 8 / 1e6, "MB/s": 1 / 1e6, "KB/s": 1 / 1000 };
 type Unit = keyof typeof units;
 type UnitSelection = Unit | "Auto";
 const select = "status-tag cursor-pointer bg-[var(--bg-inset)] text-[var(--text-secondary)]";
@@ -17,7 +19,7 @@ const frameSeries: readonly ChartSeries[] = [
 ];
 const fpsSeries: readonly ChartSeries[] = [{ metric: "fps", label: "FPS", color: "var(--emerald)" }];
 
-function autoUnit(adapter: NetworkMetrics): Unit {
+function autoByteUnit(adapter: NetworkMetrics): Unit {
   const samples: (number | null)[] = [];
   let peak = Math.max(adapter.rxBytesPerSec, adapter.txBytesPerSec);
   for (const key of ["rxBytesPerSec", "txBytesPerSec"] as const) {
@@ -29,16 +31,31 @@ function autoUnit(adapter: NetworkMetrics): Unit {
 
 function NetworkPanel() {
   const adapters = useNetworkList();
+  const networkUnitMode = useUiStore((state) => state.networkUnitMode);
+  const setNetworkUnitMode = useUiStore((state) => state.setNetworkUnitMode);
   const [selected, setSelected] = useState<string>();
-  const [selection, setSelection] = useState<UnitSelection>("Auto");
+  const [selection, setSelection] = useState<UnitSelection>(() => (networkUnitMode === "byterate" ? "MB/s" : "Auto"));
+
   const adapter = adapters.find(({ interfaceName }) => interfaceName === selected)
     ?? adapters.find(({ isUp }) => isUp) ?? adapters[0];
-  const unit = selection === "Auto" ? adapter ? autoUnit(adapter) : "KB/s" : selection;
+  const unit: Unit = selection === "Auto"
+    ? (networkUnitMode === "byterate" && adapter ? autoByteUnit(adapter) : "Mbps")
+    : selection;
   const multiplier = units[unit];
-  const series: ChartSeries[] = adapter ? [
-    { metric: ["network", adapter.interfaceName, "rxBytesPerSec"], label: "Download", multiplier },
-    { metric: ["network", adapter.interfaceName, "txBytesPerSec"], label: "Upload", multiplier, color: "var(--emerald)" },
-  ] : [];
+
+  const series = useMemo<readonly ChartSeries[]>(
+    () => (adapter ? [
+      { metric: ["network", adapter.interfaceName, "rxBytesPerSec"], label: "Download", multiplier },
+      { metric: ["network", adapter.interfaceName, "txBytesPerSec"], label: "Upload", multiplier, color: "var(--emerald)" },
+    ] : []),
+    [adapter?.interfaceName, multiplier],
+  );
+
+  function handleUnitChange(next: UnitSelection) {
+    setSelection(next);
+    if (next === "Mbps" || next === "Auto") setNetworkUnitMode("bitrate");
+    else setNetworkUnitMode("byterate");
+  }
 
   return (
     <MetricCard title="Network throughput" subtitle={adapter?.interfaceName} className="span-7" tone={adapter?.isUp ? "emerald" : "amber"}
@@ -54,8 +71,8 @@ function NetworkPanel() {
             </label>
             <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
               Throughput unit
-              <select className={select} value={selection} onChange={(event) => setSelection(event.target.value as UnitSelection)}>
-                <option>Auto</option>
+              <select className={select} value={selection} onChange={(event) => handleUnitChange(event.target.value as UnitSelection)}>
+                <option value="Auto">Auto (Mbps)</option>
                 {Object.keys(units).map((option) => <option key={option}>{option}</option>)}
               </select>
             </label>
@@ -84,7 +101,7 @@ function NetworkPanel() {
 function DisplayPanel() {
   const displays = useStaticSystemInfo()?.displays;
   return (
-    <MetricCard title="Connected displays" className="span-5" status={displays ? <span className="num">{displays.length} connected</span> : undefined}>
+    <MetricCard title="Connected displays" className="span-5" status={displays ? <span className="num">{formatCount(displays.length)} connected</span> : undefined}>
       {displays?.length ? (
         <ul className="grid gap-2">
           {displays.map((display) => (

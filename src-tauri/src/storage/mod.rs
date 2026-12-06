@@ -315,3 +315,92 @@ impl Storage {
         f(indexes.get(&drive).ok_or("Scan this drive first.")?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::FileCategory;
+
+    pub(super) const IDENTITY: FileIdentity = FileIdentity { volume: 0, id: 0 };
+
+    #[test]
+    fn aggregates_sizes_file_counts_and_categories_in_descending_order() {
+        let mut index = StorageIndex::new(Path::new("C:\\"), 1000, IDENTITY);
+        let photos = index.add(0, "Photos", true, 0, 0).unwrap();
+        let documents = index.add(0, "notes.md", false, 30, 0).unwrap();
+        index.add(photos, "a.jpg", false, 100, 0).unwrap();
+        index.add(photos, "b.jpg", false, 40, 0).unwrap();
+        index.finish(&AtomicBool::new(false)).unwrap();
+        assert_eq!((index.sizes[0], index.file_count(0)), (170, 3));
+        assert_eq!(index.category(0), FileCategory::Media);
+        assert_eq!(index.children(0), [photos, documents]);
+    }
+
+    #[test]
+    fn refuses_paths_and_handles_cancellation() {
+        assert_eq!(drive_root("d:/").unwrap(), "D:\\");
+        assert!(drive_root("C:\\Users").is_err());
+        assert!(check_cancel(&AtomicBool::new(true)).is_err());
+    }
+
+    #[test]
+    fn eviction_cancels_inflight_scan_and_removes_the_index() {
+        let storage = Storage::default();
+        let index = StorageIndex::new(Path::new("C:\\"), 0, IDENTITY);
+        storage
+            .indexes
+            .write()
+            .unwrap()
+            .insert("C:\\".into(), index);
+        let cancel = storage.begin("C:\\").unwrap();
+        storage.evict_drive_index("c:").unwrap();
+        assert!(check_cancel(&cancel).is_err());
+        assert!(storage.get_bloat_summary("C").is_err());
+    }
+
+    #[test]
+    #[ignore = "reads the local C: drive and constructs a million-node synthetic index"]
+    fn storage_benchmark() {
+        let storage = Storage::default();
+        let start = Instant::now();
+        let outcome = storage
+            .scan(
+                Path::new("C:\\"),
+                true,
+                &AtomicBool::new(false),
+                &ScanProgress::default(),
+            )
+            .unwrap();
+        let index = outcome.new_index.unwrap();
+        println!(
+            "C: {:?}, {:?}, {} nodes, {} retained bytes",
+            outcome.method,
+            start.elapsed(),
+            index.len(),
+            index.retained_bytes()
+        );
+
+        let mut index = StorageIndex::new(Path::new("C:\\"), 0, IDENTITY);
+        for dir in 0..1000 {
+            let parent = index
+                .add(0, &format!("directory-{dir}"), true, 0, 0)
+                .unwrap();
+            for file in 0..1000 {
+                index
+                    .add(parent, &format!("asset{file}.bin"), false, 4096, 0)
+                    .unwrap();
+            }
+        }
+        index.finish(&AtomicBool::new(false)).unwrap();
+        println!("Synthetic index retained {} bytes", index.retained_bytes());
+        let start = Instant::now();
+        assert!(
+            index
+                .search(index.root_id, "missing", 20)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        println!("Synthetic no-hit search took {:?}", start.elapsed());
+    }
+}

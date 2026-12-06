@@ -4,10 +4,15 @@ import { getMockDrive } from "./mockStorage";
 
 export {
   cancelScan,
+  evictDriveIndex,
+  getBloatSummary,
   getStorageSubtree,
+  moveManyToRecycleBin,
   moveToRecycleBin,
+  rescanFolder,
   revealInExplorer,
   scanDrive,
+  searchStorage,
 } from "./mockStorage";
 
 const cpuModel = "AMD Ryzen 9 7950X";

@@ -328,3 +328,57 @@ pub(super) fn scan(
 ) -> Result<StorageIndex, String> {
     Err("MFT scanning is available on Windows.".into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::arena::{MftLookup, NONE};
+    use crate::storage::tests::IDENTITY;
+
+    #[test]
+    fn ignores_unreachable_records_and_reused_parent_records() {
+        let root_reference = 5 | (1 << 48);
+        let mut index = StorageIndex::new(Path::new("C:\\"), 100, IDENTITY);
+        let mut lookup = MftLookup::default();
+        lookup.insert(0, root_reference);
+        let mut parents = vec![0];
+        for (reference, parent, name, is_dir) in [
+            (11, root_reference, "live", true),
+            (12, 11, "child.txt", false),
+            (13, 14, "cycle a", true),
+            (14, 13, "cycle b", true),
+            (15, 21, "orphan", false),
+            (16, 11 | (1 << 48), "stale", false),
+        ] {
+            let node = index
+                .add(NONE, name, is_dir, u64::from(!is_dir), 0)
+                .unwrap();
+            lookup.insert(node, reference);
+            parents.push(parent);
+        }
+        link_parents(&mut index, &lookup, &parents);
+        index.finish(&AtomicBool::new(false)).unwrap();
+        let names: Vec<_> = (0..index.len() as u32)
+            .filter(|&node| index.live(node))
+            .map(|node| index.name(node))
+            .collect();
+        assert_eq!(names, ["C:\\", "live", "child.txt"]);
+    }
+
+    #[test]
+    fn reads_physical_sizes_from_sparse_and_compressed_headers() {
+        let mut attr = [0u8; 80];
+        attr[8] = 1;
+        attr[40..48].copy_from_slice(&24_576u64.to_le_bytes());
+        attr[48..56].copy_from_slice(&21_000u64.to_le_bytes());
+        attr[64..72].copy_from_slice(&4_096u64.to_le_bytes());
+        assert_eq!(data_bytes(&attr), Some(24_576));
+        for flags in [0x8000u16, 1u16] {
+            attr[12..14].copy_from_slice(&flags.to_le_bytes());
+            assert_eq!(data_bytes(&attr), Some(4_096));
+            assert_eq!(data_bytes(&attr[..64]), None);
+        }
+        attr[16] = 1;
+        assert_eq!(data_bytes(&attr), Some(0));
+    }
+}

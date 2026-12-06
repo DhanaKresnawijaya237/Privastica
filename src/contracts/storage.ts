@@ -2,6 +2,9 @@ export type FileCategory =
   | "apps" | "media" | "documents" | "dev" | "system"
   | "cache" | "archives" | "other";
 
+// Matches SYNTHETIC_START in the Rust storage index.
+export const SYNTHETIC_START = 2 ** 31;
+
 export interface StorageNode {
   id: number;
   parentId: number | null;

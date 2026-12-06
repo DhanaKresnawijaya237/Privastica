@@ -92,3 +92,13 @@ pub(super) fn pawn_io_installed() -> bool {
 pub(super) fn pawn_io_installed() -> bool {
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elevation_implies_etw_access() {
+        assert!(!is_elevated() || can_capture_etw());
+    }
+}
