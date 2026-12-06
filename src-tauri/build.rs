@@ -5,8 +5,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
     println!("cargo:rerun-if-changed=binaries");
 
-    // The Windows sidecars end in -x86_64-pc-windows-msvc.exe. They arrive after Phase 0.
-    // Debug builds copy any present binaries. Release builds require both as configured.
+    // Debug builds can use the installed VC++ runtime and run with missing sidecars.
     if env::var("PROFILE").as_deref() == Ok("debug") {
         let mut overrides: Value = env::var("TAURI_CONFIG")
             .map(|config| serde_json::from_str(&config).expect("valid TAURI_CONFIG JSON"))
@@ -32,6 +31,24 @@ fn main() {
             .cloned()
             .collect();
         overrides["bundle"]["externalBin"] = json!(available);
+        if let Some(resources) = overrides["bundle"]["resources"]
+            .as_object()
+            .or_else(|| base["bundle"]["resources"].as_object())
+        {
+            overrides["bundle"]["resources"] = Value::Object(
+                resources
+                    .iter()
+                    .map(|(path, output)| {
+                        let entry = if Path::new(path).is_file() {
+                            output.clone()
+                        } else {
+                            Value::Null
+                        };
+                        (path.clone(), entry)
+                    })
+                    .collect(),
+            );
+        }
         // This build script is single-threaded and the override is local to its process.
         unsafe { env::set_var("TAURI_CONFIG", overrides.to_string()) };
     }
