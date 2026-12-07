@@ -1,4 +1,4 @@
-import { Copy, EyeOff, Folder, FolderOpen, RefreshCw, Trash2 } from "lucide-react";
+import { Copy, EyeOff, Folder, FolderOpen, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { StorageNode } from "../../contracts/storage";
 import { formatBytes } from "./colors";
@@ -16,6 +16,7 @@ interface Props {
   canRescan: boolean;
   canExclude: boolean;
   canRecycle: boolean;
+  hasCustomLayout?: boolean;
   onClose: () => void;
   onDrill: (node: StorageNode) => void;
   onRescan: (node: StorageNode) => void;
@@ -23,6 +24,7 @@ interface Props {
   onCopyPath: (path: string) => void;
   onExclude: (node: StorageNode) => void;
   onRecycle: (node: StorageNode) => void;
+  onResetLayout?: () => void;
 }
 
 export function ContextMenu({
@@ -32,6 +34,7 @@ export function ContextMenu({
   canRescan,
   canExclude,
   canRecycle,
+  hasCustomLayout = false,
   onClose,
   onDrill,
   onRescan,
@@ -39,6 +42,7 @@ export function ContextMenu({
   onCopyPath,
   onExclude,
   onRecycle,
+  onResetLayout,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: menu.x, top: menu.y });
@@ -84,7 +88,7 @@ export function ContextMenu({
       style={{ left: pos.left, top: pos.top }}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <div className="mb-1 border-b border-[var(--border-hairline)] px-2 py-1.5">
+      <div className="mb-1 rounded-md bg-[var(--bg-inset)] px-2 py-1.5">
         <div className="truncate text-xs font-medium text-[var(--text-primary)]">{node.name}</div>
         <div className="num text-[11px] text-muted">{formatBytes(node.sizeBytes)}</div>
       </div>
@@ -147,7 +151,19 @@ export function ContextMenu({
         </button>
       )}
 
-      <div className="my-1 border-t border-[var(--border-hairline)]" />
+      {hasCustomLayout && onResetLayout && (
+        <button
+          type="button"
+          role="menuitem"
+          className="storage-context-item"
+          onClick={() => { onResetLayout(); onClose(); }}
+        >
+          <RotateCcw size={13} className="text-[var(--sky)]" aria-hidden="true" />
+          Reset layout
+        </button>
+      )}
+
+      <div className="my-1 h-px bg-[rgba(255,255,255,0.05)]" />
 
       <button
         type="button"

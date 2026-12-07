@@ -7,8 +7,8 @@ import type { DriverInfo } from "../contracts/system";
 import { useCpuTelemetry, useGpuList, useStaticSystemInfo } from "../stores/telemetryStore";
 import { formatBinaryMb, formatClock, formatCount, formatPower, formatTemp } from "../utils/format";
 
-const pill = "status-tag cursor-pointer hover:border-[var(--border-hover)] aria-pressed:border-[var(--sky)] aria-pressed:text-[var(--sky)]";
-const select = "status-tag cursor-pointer bg-[var(--bg-inset)] text-[var(--text-secondary)]";
+const pill = "status-tag cursor-pointer border-0 transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[rgba(108,184,216,0.14)] aria-pressed:text-[var(--text-primary)]";
+const select = "status-tag cursor-pointer border-0 bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)]";
 const utilization: readonly ChartSeries[] = [{ metric: "cpuUsagePct", label: "Utilization" }];
 const cpuCharts = {
   "Package temperature": { metric: "cpuTempC", unit: "°C", color: "var(--emerald)" },
@@ -131,7 +131,7 @@ function CpuSection() {
             {cpu.coreUsagesPct.map((usage, index) => {
               const background = usage >= 90 ? "var(--rose)" : usage >= 75 ? "var(--amber)" : "var(--sky)";
               return (
-                <li key={index} className="rounded-[var(--radius-sm)] border border-[var(--border-hairline)] px-2 py-2"
+                <li key={index} className="rounded-[var(--radius-sm)] px-2 py-2"
                   style={{ background: `color-mix(in srgb, ${background} ${Math.max(6, usage * 0.38)}%, var(--bg-inset))` }}>
                   <span className="card-hw block">Core <span className="num">{index + 1}</span></span>
                   <TelemetryValue value={usage} unit="%" />

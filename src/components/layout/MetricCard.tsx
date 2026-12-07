@@ -6,6 +6,7 @@ interface MetricCardProps {
   title: string;
   subtitle?: ReactNode;
   status?: ReactNode;
+  headerAction?: ReactNode;
   tone?: MetricTone;
   value?: ReactNode;
   unit?: string;
@@ -16,19 +17,19 @@ interface MetricCardProps {
   onClick?: () => void;
 }
 
-export function MetricCard({ title, subtitle, status, tone = "sky", value, unit, secondary,
+export function MetricCard({ title, subtitle, status, headerAction, tone = "sky", value, unit, secondary,
   children, footer, className = "", onClick }: MetricCardProps) {
   return (
     <section className={`card ${className}`} aria-label={title}>
       <div>
         <header className="card-head">
-          <div>
+          <div className="min-w-0">
             <h2 className="card-title">
               {onClick ? <button type="button" className="card-link" onClick={onClick}>{title}</button> : title}
             </h2>
-            {subtitle != null && <div className="card-hw">{subtitle}</div>}
+            {subtitle != null && <div className="card-hw truncate">{subtitle}</div>}
           </div>
-          {status != null && <span className={`status-tag status-${tone}`}>{status}</span>}
+          {headerAction ?? (status != null && <span className={`status-tag status-${tone}`}>{status}</span>)}
         </header>
         {(value != null || secondary != null) && (
           <div className="metric-row">

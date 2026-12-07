@@ -208,3 +208,24 @@ fn write_settings(path: &Path, settings: &Settings) -> io::Result<()> {
     drop(file);
     fs::rename(temp, path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_opacity_allows_zero_and_clamps_out_of_range_values() {
+        for (opacity, expected) in [(0.0, 0.0), (-0.1, 0.0), (0.25, 0.25), (1.1, 1.0)] {
+            let mut settings = Settings::default();
+            SettingsPatch {
+                overlay_opacity: Some(opacity),
+                ..Default::default()
+            }
+            .apply(&mut settings);
+            let saved = serde_json::to_vec(&settings).unwrap();
+            let mut restored: Settings = serde_json::from_slice(&saved).unwrap();
+            restored.normalize();
+            assert_eq!(restored.overlay_opacity, expected);
+        }
+    }
+}

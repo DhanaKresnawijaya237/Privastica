@@ -14,15 +14,19 @@
 :root {
   color-scheme: dark;
   font-variant-numeric: tabular-nums;
-  --bg-canvas: #0B0E14;
-  --bg-rail: #0C1017;
-  --bg-card: #121721;
-  --bg-card-hover: #181F2C;
+  --bg-canvas: #090C12;
+  --bg-rail: #0B0F17;
+  --bg-card: #121722;
+  --bg-card-hover: #171E2C;
   --bg-glow: #141B26;
-  --bg-inset: #0C111A;
-  --border-hairline: rgba(255, 255, 255, 0.07);
-  --border-hover: rgba(255, 255, 255, 0.13);
-  --border-top-edge: #19212E;
+  --bg-inset: #0D121B;
+  --border-hairline: rgba(255, 255, 255, 0.05);
+  --border-hover: rgba(255, 255, 255, 0.10);
+  --border-top-edge: transparent;
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.24);
+  --shadow-card-hover: 0 12px 32px rgba(0, 0, 0, 0.36);
+  --focus-glow: 0 0 0 2px rgba(108, 184, 216, 0.25);
+  --surface-active: rgba(108, 184, 216, 0.14);
   --text-primary: #F1F5F9;
   --text-secondary: #C7D0DC;
   --text-muted: #8B98AD;

@@ -63,6 +63,7 @@ export default function StoragePage() {
     depthMode,
     viewMode,
     excludedIds,
+    customLayoutTarget,
     inspectorWidth,
     inspectorCollapsed,
     driveStripExpanded,
@@ -84,6 +85,8 @@ export default function StoragePage() {
     setViewMode,
     excludeNode,
     clearExcluded,
+    setCustomLayoutTarget,
+    resetCustomLayout,
     setInspectorWidth,
     toggleInspectorCollapsed,
     setDriveStripExpanded,
@@ -515,7 +518,7 @@ export default function StoragePage() {
       />
 
       {(scanError || viewError) && (
-        <div role="alert" className="shrink-0 rounded-md border border-[rgba(228,99,116,0.35)] bg-[rgba(228,99,116,0.1)] px-3 py-1.5 text-xs text-[var(--rose)]">
+        <div role="alert" className="shrink-0 rounded-md bg-[rgba(228,99,116,0.12)] px-3 py-1.5 text-xs text-[var(--rose)]">
           {scanError || viewError}
         </div>
       )}
@@ -533,6 +536,7 @@ export default function StoragePage() {
               viewMode={viewMode}
               inspectorCollapsed={inspectorCollapsed}
               excludedCount={excludedIds.length}
+              hasCustomLayout={customLayoutTarget !== null}
               query={query}
               searchHits={searchHits}
               searchTruncated={searchTruncated}
@@ -546,6 +550,7 @@ export default function StoragePage() {
               onViewMode={setViewMode}
               onToggleInspector={toggleInspectorCollapsed}
               onClearExcluded={clearExcluded}
+              onResetLayout={resetCustomLayout}
               onQuery={setQuery}
               onJumpToHit={handleJumpToHit}
             />
@@ -581,7 +586,7 @@ export default function StoragePage() {
                       <button
                         type="button"
                         onClick={clearExcluded}
-                        className="h-8 cursor-pointer rounded-md border border-[var(--amber)] bg-[rgba(232,168,76,0.14)] px-3 text-xs font-medium text-[var(--amber)] hover:bg-[rgba(232,168,76,0.22)]"
+                        className="storage-hover-zoom h-8 cursor-pointer rounded-md bg-[rgba(232,168,76,0.16)] px-3 text-xs font-medium text-[var(--amber)] hover:bg-[rgba(232,168,76,0.24)]"
                       >
                         Restore hidden items
                       </button>
@@ -591,7 +596,7 @@ export default function StoragePage() {
                         type="button"
                         disabled={busy}
                         onClick={() => openFolder(breadcrumb[0].id)}
-                        className="h-8 cursor-pointer rounded-md border border-[var(--sky)] bg-[var(--sky-fill)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-surface"
+                        className="storage-hover-zoom h-8 cursor-pointer rounded-md bg-[rgba(108,184,216,0.16)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[rgba(108,184,216,0.24)]"
                       >
                         Show all {bloatPresetLabels[filterPreset]} on {selectedDrive}
                       </button>
@@ -601,7 +606,7 @@ export default function StoragePage() {
                         type="button"
                         disabled={busy}
                         onClick={() => setFilterPreset("all")}
-                        className="h-8 cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 text-xs text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                        className="h-8 cursor-pointer rounded-md bg-[var(--bg-card)] px-3 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
                       >
                         Clear filter
                       </button>
@@ -624,6 +629,8 @@ export default function StoragePage() {
                         depthMode={depthMode}
                         driveBytes={subtree.totalDriveBytes}
                         compact={viewMode === "split"}
+                        customLayoutTarget={customLayoutTarget}
+                        onCustomLayoutChange={setCustomLayoutTarget}
                         getPath={getPath}
                         onSelect={(node) => {
                           selectNode(node);
@@ -740,7 +747,7 @@ export default function StoragePage() {
       ) : (
         <section
           aria-label="Storage map"
-          className="grid flex-1 place-items-center rounded-[var(--radius-card)] border border-[var(--border-hairline)] bg-panel p-6 text-sm text-muted"
+          className="grid flex-1 place-items-center rounded-[var(--radius-card)] bg-[var(--bg-card)] p-6 text-sm text-muted shadow-[0_6px_20px_rgba(0,0,0,0.24)]"
         >
           {loadingSubtree
             ? "Opening drive…"
@@ -758,6 +765,7 @@ export default function StoragePage() {
           canRescan={contextMenu.node.isDir && contextMenu.node.id < SYNTHETIC_START && groupBy === "folders"}
           canExclude={contextMenu.node.id !== root?.id}
           canRecycle={canRecycleNode(contextMenu.node, getPath(contextMenu.node), selectedDrive)}
+          hasCustomLayout={customLayoutTarget !== null}
           onClose={() => setContextMenu(null)}
           onDrill={(node) => openFolder(node.id)}
           onRescan={(node) => void handleRescanFolder(node)}
@@ -771,6 +779,7 @@ export default function StoragePage() {
             setNotice(`Temporarily hid "${node.name}" from view.`);
           }}
           onRecycle={(node) => requestRecycleNodes([node])}
+          onResetLayout={resetCustomLayout}
         />
       )}
 

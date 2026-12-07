@@ -93,9 +93,12 @@ fn display_info(path: DISPLAYCONFIG_PATH_INFO, modes: &[DISPLAYCONFIG_MODE_INFO]
             ),
             ..Default::default()
         };
-        if unsafe { DisplayConfigGetDeviceInfo((&raw mut source_name).cast()) } == 0 {
-            name = super::wide_string(&source_name.viewGdiDeviceName);
-        }
+        let source = if unsafe { DisplayConfigGetDeviceInfo((&raw mut source_name).cast()) } == 0 {
+            super::wide_string(&source_name.viewGdiDeviceName)
+        } else {
+            String::new()
+        };
+        name = fallback_display_name(&source);
     }
 
     let (width, height, is_primary) = source_mode.map_or(
@@ -121,11 +124,7 @@ fn display_info(path: DISPLAYCONFIG_PATH_INFO, modes: &[DISPLAYCONFIG_MODE_INFO]
 
     DisplayInfo {
         id,
-        name: if name.is_empty() {
-            "Monitor".into()
-        } else {
-            name
-        },
+        name,
         width,
         height,
         refresh_rate_hz: rounded_refresh_hz(refresh.Numerator, refresh.Denominator),
@@ -133,6 +132,22 @@ fn display_info(path: DISPLAYCONFIG_PATH_INFO, modes: &[DISPLAYCONFIG_MODE_INFO]
         bits_per_color,
         is_primary,
     }
+}
+
+#[cfg(any(windows, test))]
+fn fallback_display_name(source: &str) -> String {
+    if let Some(device) = source.strip_prefix(r"\\.\") {
+        if let Some(index) = device
+            .to_ascii_uppercase()
+            .strip_prefix("DISPLAY")
+            .and_then(|index| index.parse::<u32>().ok())
+        {
+            return format!("Display {index}");
+        }
+    } else if !source.is_empty() {
+        return source.to_owned();
+    }
+    "Primary Display".into()
 }
 
 #[cfg(windows)]
@@ -207,6 +222,18 @@ fn rounded_refresh_hz(numerator: u32, denominator: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_raw_gdi_paths_into_friendly_labels() {
+        assert_eq!(fallback_display_name(r"\\.\DISPLAY1"), "Display 1");
+        assert_eq!(fallback_display_name(r"\\.\display12"), "Display 12");
+        assert_eq!(fallback_display_name(r"\\.\DISPLAY"), "Primary Display");
+        assert_eq!(fallback_display_name(""), "Primary Display");
+        assert_eq!(
+            fallback_display_name("External Monitor"),
+            "External Monitor"
+        );
+    }
 
     #[test]
     fn rounds_fractional_refresh_without_truncating() {

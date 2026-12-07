@@ -240,11 +240,27 @@ export const useGpuTelemetry = (id?: string) => useTelemetryStore(useShallow((st
 }));
 export const useMemoryTelemetry = () => useTelemetryStore(useShallow((state) => state.latest?.memory ?? null));
 export const useDiskTelemetry = () => useTelemetryStore(useShallow((state) => state.latest?.disks ?? noDisks));
+const WIFI_ADAPTER_RE = /wi-?fi|wlan|wireless/i;
+const VIRTUAL_ADAPTER_RE = /vmware|vethernet|hyper-v|virtualbox|clash|tap|tun|wsl|loopback|tailscale|zerotier/i;
+
+export function pickDefaultAdapter(adapters: readonly NetworkMetrics[]): NetworkMetrics | null {
+  if (!adapters.length) return null;
+  const up = adapters.filter((adapter) => adapter.isUp);
+  return (
+    up.find((adapter) => WIFI_ADAPTER_RE.test(adapter.interfaceName))
+    ?? up.find((adapter) => !VIRTUAL_ADAPTER_RE.test(adapter.interfaceName))
+    ?? up[0]
+    ?? adapters[0]
+  );
+}
+
 export const useNetworkList = () => useTelemetryStore(useShallow((state) => state.latest?.network ?? noAdapters));
 export const useNetworkTelemetry = (interfaceName?: string) => useTelemetryStore(useShallow((state) => {
   const adapters = state.latest?.network;
-  return (interfaceName === undefined ? adapters?.find((adapter) => adapter.isUp) ?? adapters?.[0]
-    : adapters?.find((adapter) => adapter.interfaceName === interfaceName)) ?? null;
+  if (!adapters?.length) return null;
+  return (interfaceName === undefined
+    ? pickDefaultAdapter(adapters)
+    : adapters.find((adapter) => adapter.interfaceName === interfaceName)) ?? null;
 }));
 export const useFpsTelemetry = () => useTelemetryStore(useShallow((state) => state.latest?.fps ?? null));
 export const useSensorsList = () => useTelemetryStore((state) => state.latest?.sensors ?? noSensors);

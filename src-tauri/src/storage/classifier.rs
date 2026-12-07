@@ -5,22 +5,47 @@ use crate::contracts::FileCategory;
 pub(super) fn path_rule(
     name: &str,
     is_dir: bool,
-    inherited: Option<&FileCategory>,
+    inherited: Option<FileCategory>,
+    parent: &str,
+    grandparent: &str,
 ) -> Option<FileCategory> {
     use FileCategory::*;
-    let name = ascii_lower(name);
-    if matches!(inherited, Some(System)) {
-        return Some(System);
+    if inherited == Some(System) {
+        return inherited;
     }
+    let name = ascii_lower(name);
     let local = if is_dir {
         match name.as_ref() {
             "windows" | "system32" | "winsxs" => Some(System),
-            "program files" | "program files (x86)" | "steamlibrary" => Some(Apps),
-            "node_modules" | ".git" | "target" | ".ollama" | ".venv" | "__pycache__"
-            | ".gradle" | ".next" => Some(Dev),
-            "temp" | "cache" | "code cache" | "gpucache" | "shadercache" | "$recycle.bin" => {
-                Some(Cache)
+            "program files"
+            | "program files (x86)"
+            | "windowsapps"
+            | "steam"
+            | "steamlibrary"
+            | "steamapps"
+            | "epic games"
+            | "riot games"
+            | "ubisoft"
+            | "ea games"
+            | "battle.net"
+            | "xboxgames"
+            | "gog galaxy"
+            | "discord"
+            | "spotify" => Some(Apps),
+            "programs"
+                if parent.eq_ignore_ascii_case("local")
+                    && grandparent.eq_ignore_ascii_case("appdata") =>
+            {
+                Some(Apps)
             }
+            "apps" if parent.eq_ignore_ascii_case("scoop") => Some(Apps),
+            "projects" | "repos" | "src" | "node_modules" | ".git" | "target" | ".ollama"
+            | ".venv" | "venv" | "__pycache__" | ".gradle" | ".next" | ".cargo" | ".rustup"
+            | ".nuget" | ".conda" | "miniconda3" | "anaconda3" | "jetbrains"
+            | "microsoft vs code" | "cursor" | "docker" | "wsl" => Some(Dev),
+            "sdk" if parent.eq_ignore_ascii_case("android") => Some(Dev),
+            "temp" | "tmp" | "cache" | "code cache" | "gpucache" | "shadercache" | "crashdumps"
+            | "$recycle.bin" => Some(Cache),
             _ => None,
         }
     } else if matches!(
@@ -31,7 +56,28 @@ pub(super) fn path_rule(
     } else {
         None
     };
-    local.or(inherited.copied())
+    match (local, inherited) {
+        (Some(System), _) => Some(System),
+        (Some(Cache), _) | (_, Some(Cache)) => Some(Cache),
+        (Some(Dev), _) | (_, Some(Dev)) => Some(Dev),
+        _ => local.or(inherited),
+    }
+}
+
+pub(super) fn root_rule(path: &str) -> Option<FileCategory> {
+    let mut parent = "";
+    let mut grandparent = "";
+    let mut rule = None;
+    for name in path_components(path) {
+        rule = path_rule(name, true, rule, parent, grandparent);
+        grandparent = parent;
+        parent = name;
+    }
+    rule
+}
+
+pub(super) fn path_components(path: &str) -> impl DoubleEndedIterator<Item = &str> {
+    path.split(['\\', '/']).filter(|name| !name.is_empty())
 }
 
 fn ascii_lower(value: &str) -> Cow<'_, str> {
@@ -53,12 +99,14 @@ pub(super) fn file_category(name: &str) -> FileCategory {
     use FileCategory::*;
     let extension = ascii_lower(extension(name).unwrap_or_default());
     match extension.as_ref() {
-        "exe" | "dll" | "msi" | "appx" | "appxbundle" | "msix" | "msixbundle" => Apps,
+        "exe" | "dll" | "msi" | "appx" | "appxbundle" | "msix" | "msixbundle" | "pak" | "vpk"
+        | "asar" | "appimage" | "lnk" | "ocx" | "sys" => Apps,
         "mp4" | "mkv" | "mov" | "webm" | "avi" | "mp3" | "m4a" | "ogg" | "aac" | "wav" | "flac"
         | "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "tif" | "tiff" | "psd" | "blend"
-        | "fbx" | "obj" | "stl" | "glb" | "gltf" => Media,
-        "gguf" | "safetensors" | "pt" | "bin" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "c"
-        | "cpp" | "h" | "hpp" | "cs" | "go" | "java" | "toml" | "lock" => Dev,
+        | "fbx" | "stl" | "glb" | "gltf" => Media,
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "c" | "cpp" | "h" | "hpp" | "cs" | "go"
+        | "java" | "kt" | "swift" | "toml" | "lock" | "json" | "yaml" | "yml" | "sql" | "wasm"
+        | "rlib" | "pdb" | "obj" | "gguf" | "safetensors" | "pt" | "pth" | "onnx" | "ipynb" => Dev,
         "tmp" | "log" => Cache,
         "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "bz2" | "iso" => Archives,
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "md" | "txt" | "csv" | "rtf"
@@ -121,30 +169,35 @@ mod tests {
             ("example.EXE", Apps),
             ("scene.blend", Media),
             ("weights.safetensors", Dev),
+            ("code.obj", Dev),
+            ("game.bin", Other),
+            ("resources.PAK", Apps),
+            ("driver.sys", Apps),
             ("debug.log", Cache),
             ("backup.tar.gz", Archives),
             ("notes.MD", Documents),
             ("unknown", Other),
         ] {
-            assert_eq!(
-                std::mem::discriminant(&file_category(name)),
-                std::mem::discriminant(&category)
-            );
+            assert_eq!(file_category(name), category);
         }
-        assert!(matches!(path_rule("Program Files", true, None), Some(Apps)));
-        assert!(matches!(path_rule("node_modules", true, None), Some(Dev)));
-        assert!(matches!(
-            path_rule("notes.md", false, Some(&Dev)),
-            Some(Dev)
-        ));
-        assert!(matches!(path_rule("Temp", true, None), Some(Cache)));
-        assert!(matches!(
-            path_rule("pagefile.sys", false, None),
-            Some(System)
-        ));
-        assert!(matches!(
-            path_rule("Temp", true, Some(&System)),
-            Some(System)
-        ));
+        assert_eq!(path_rule("pagefile.sys", false, None, "", ""), Some(System));
+        for (path, category) in [
+            (r"C:\Program Files\Steam\steamapps", Some(Apps)),
+            (r"C:\Program Files (x86)\JetBrains", Some(Dev)),
+            (r"C:\Program Files\Microsoft VS Code\resources", Some(Dev)),
+            (r"C:\SteamLibrary\steamapps\ShaderCache", Some(Cache)),
+            (r"C:\Users\Me\AppData\Local\Programs\Game", Some(Apps)),
+            (
+                r"C:\Users\Me\AppData\Local\Programs\Game\Code Cache",
+                Some(Cache),
+            ),
+            (r"C:\Users\Me\Projects\repo", Some(Dev)),
+            (r"C:\Users\Me\scoop\apps", Some(Apps)),
+            (r"C:\Users\Me\AppData\Local\Android\Sdk", Some(Dev)),
+            (r"C:\Users\Me\Programs", None),
+            (r"C:\Windows\Temp", Some(System)),
+        ] {
+            assert_eq!(root_rule(path), category, "{path}");
+        }
     }
 }

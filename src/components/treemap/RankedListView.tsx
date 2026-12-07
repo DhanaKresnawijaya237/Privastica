@@ -123,10 +123,10 @@ export function RankedListView({
   return (
     <div
       ref={hostRef}
-      className={`flex ${compact ? "min-h-[150px]" : "min-h-[200px]"} flex-1 flex-col overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)]`}
+      className={`flex ${compact ? "min-h-[150px]" : "min-h-[200px]"} flex-1 flex-col overflow-hidden rounded-lg bg-[var(--bg-inset)]`}
     >
       <div
-        className={`grid shrink-0 ${gridColsClass} items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-muted`}
+        className={`grid shrink-0 ${gridColsClass} items-center gap-2 bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-muted`}
         role="row"
       >
         <span aria-hidden="true" />
@@ -195,9 +195,9 @@ export function RankedListView({
                     event.preventDefault();
                     onContextMenu(node, event.clientX, event.clientY);
                   }}
-                  className={`grid cursor-pointer ${gridColsClass} items-center gap-2 border-b border-[rgba(255,255,255,0.03)] px-2.5 text-xs transition-colors ${
+                  className={`grid cursor-pointer ${gridColsClass} items-center gap-2 px-2.5 text-xs transition-colors ${
                     isSelected
-                      ? "bg-[var(--sky-fill)] text-[var(--text-primary)]"
+                      ? "bg-[rgba(108,184,216,0.14)] text-[var(--text-primary)]"
                       : isHovered
                         ? "bg-[var(--bg-card-hover)] text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)]"
@@ -210,10 +210,10 @@ export function RankedListView({
                       event.stopPropagation();
                       onToggleSelect(node);
                     }}
-                    className={`grid size-4 cursor-pointer place-items-center rounded border ${
+                    className={`grid size-4 cursor-pointer place-items-center rounded transition-colors ${
                       isSelected
-                        ? "border-[var(--sky)] bg-[var(--sky)] text-[#091119]"
-                        : "border-[var(--border-hover)] bg-transparent text-transparent hover:border-[var(--sky)]"
+                        ? "bg-[var(--sky)] text-[#091119]"
+                        : "bg-[rgba(255,255,255,0.08)] text-transparent hover:bg-[rgba(108,184,216,0.28)]"
                     }`}
                   >
                     <Check size={11} strokeWidth={3} aria-hidden="true" />

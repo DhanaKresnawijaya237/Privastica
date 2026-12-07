@@ -67,7 +67,7 @@ export function BloatRadarStrip({ summary, activePreset, disabled, onSelectPrese
 
   return (
     <div
-      className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hairline)] bg-[rgba(12,17,26,0.55)] px-3 py-1.5"
+      className="flex flex-wrap items-center gap-1.5 bg-[rgba(12,17,26,0.55)] px-3 py-1.5"
       role="region"
       aria-label="Smart bloat radar"
     >
@@ -89,7 +89,7 @@ export function BloatRadarStrip({ summary, activePreset, disabled, onSelectPrese
             aria-pressed={active}
             title={`Drive-wide · ${hint} (${formatCount.format(bucket.itemCount)} items)`}
             onClick={() => onSelectPreset(active ? "all" : id)}
-            className="flex h-6.5 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] aria-pressed:border-[var(--sky)] aria-pressed:bg-[var(--sky-fill)] aria-pressed:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-35"
+            className="storage-hover-zoom flex h-6.5 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-inset)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[rgba(108,184,216,0.16)] aria-pressed:text-[var(--text-primary)] aria-pressed:shadow-[0_2px_12px_rgba(108,184,216,0.16)] disabled:cursor-default disabled:opacity-35"
           >
             <Icon size={12} style={{ color: accent }} aria-hidden="true" />
             <span>{label}</span>
@@ -107,7 +107,7 @@ export function BloatRadarStrip({ summary, activePreset, disabled, onSelectPrese
               type="button"
               disabled={disabled}
               onClick={onSelectTopItems}
-              className="h-6.5 cursor-pointer rounded-md border border-[var(--border-hover)] bg-[var(--bg-card-hover)] px-2 text-[11px] font-medium text-[var(--sky)] hover:border-[var(--sky)] disabled:opacity-45"
+              className="storage-hover-zoom h-6.5 cursor-pointer rounded-md bg-[rgba(108,184,216,0.14)] px-2.5 text-[11px] font-medium text-[var(--sky)] hover:bg-[rgba(108,184,216,0.22)] disabled:opacity-45"
             >
               Select visible for cleanup
             </button>
@@ -116,7 +116,7 @@ export function BloatRadarStrip({ summary, activePreset, disabled, onSelectPrese
             type="button"
             disabled={disabled}
             onClick={() => onSelectPreset("all")}
-            className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-hairline)] px-2 text-[11px] text-muted hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-inset)] px-2 text-[11px] text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
           >
             <X size={11} aria-hidden="true" />
             Clear

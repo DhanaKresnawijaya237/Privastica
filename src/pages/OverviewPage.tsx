@@ -1,9 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { PinOff } from "lucide-react";
 import { MetricBar } from "../components/charts/MetricBar";
 import { UPlotSparkline, type ChartSeries } from "../components/charts/UPlotSparkline";
 import { MetricCard } from "../components/layout/MetricCard";
 import { TelemetryValue } from "../components/layout/TelemetryValue";
+import type { FpsMetrics } from "../contracts/fps";
+import type { GpuMetrics } from "../contracts/telemetry";
 import {
   HISTORY_CAPACITY, memoryUsedPct, useCpuTelemetry, useDiskTelemetry, useFpsTelemetry,
   useGpuList, useMemoryTelemetry, useNetworkTelemetry, useSensorsList, useStaticSystemInfo,
@@ -46,7 +48,7 @@ function CpuCard() {
     : "CPU package readings require access to the hardware sensors through LibreHardwareMonitor.";
 
   return (
-    <MetricCard title="CPU" subtitle={system?.cpuModel ?? "Waiting for system information"} className="span-7"
+    <MetricCard title="CPU" subtitle={system?.cpuModel ?? "Waiting for system information"} className="span-6"
       status={cpu ? "Live" : undefined} value={<TelemetryValue value={cpu?.totalUsagePct} />} unit={cpu ? "%" : undefined}
       onClick={() => open("cpu-gpu")} secondary={
         <>
@@ -67,51 +69,95 @@ function CpuCard() {
   );
 }
 
-function GpuSparkline({ id, name, color }: { id: string; name: string; color: string }) {
-  const series = useMemo<readonly ChartSeries[]>(
-    () => [{ metric: ["gpu", id, "usagePct"], label: "Utilization", color }],
-    [id, color],
+const DISCRETE_NVIDIA_RE = /nvidia|geforce|rtx|gtx|quadro/i;
+const DISCRETE_AMD_RE = /amd|radeon/i;
+const INTEGRATED_RE = /intel|uhd|iris|microsoft basic/i;
+
+function pickDefaultGpu(gpus: readonly GpuMetrics[]): GpuMetrics | undefined {
+  if (!gpus.length) return undefined;
+  return (
+    gpus.find((gpu) => DISCRETE_NVIDIA_RE.test(gpu.name))
+    ?? gpus.find((gpu) => DISCRETE_AMD_RE.test(gpu.name) && !INTEGRATED_RE.test(gpu.name))
+    ?? gpus.find((gpu) => !INTEGRATED_RE.test(gpu.name))
+    ?? gpus[0]
   );
-  return <UPlotSparkline label={`${name} utilization history`} range={[0, 100]} height={21} series={series} />;
+}
+
+function shortGpuLabel(name: string): string {
+  const cleaned = name
+    .replace(/\((?:r|tm|c)\)/gi, "")
+    .replace(/\b(?:NVIDIA|GeForce|AMD|Intel|Laptop\s+GPU|Graphics|Series|Adapter|Controller)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const label = cleaned || name.trim();
+  return label.length > 16 ? `${label.slice(0, 15).trimEnd()}…` : label;
 }
 
 function GraphicsCard() {
   const gpus = useGpuList();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const defaultGpu = useMemo(() => pickDefaultGpu(gpus), [gpus]);
+  const gpu = (selectedId ? gpus.find((item) => item.id === selectedId) : undefined) ?? defaultGpu;
+
+  const series = useMemo<readonly ChartSeries[]>(
+    () => (gpu ? [{ metric: ["gpu", gpu.id, "usagePct"], label: "GPU utilization", color: "var(--emerald)" }] : []),
+    [gpu?.id],
+  );
+
+  const switcher = gpus.length > 1 ? (
+    <div className="gpu-switcher" role="group" aria-label="Select GPU" onClick={(e) => e.stopPropagation()}>
+      {gpus.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          className="gpu-switcher-btn"
+          aria-pressed={item.id === gpu?.id}
+          title={item.name}
+          onClick={(e) => {
+            e.stopPropagation();
+            setSelectedId(item.id);
+          }}
+        >
+          {shortGpuLabel(item.name)}
+        </button>
+      ))}
+    </div>
+  ) : undefined;
+
   return (
-    <MetricCard title="Graphics" subtitle="Graphics adapters" status={gpus.length ? <span className="num">{formatCount(gpus.length)} detected</span> : undefined}
-      tone="emerald" className="span-5" onClick={() => open("cpu-gpu")}>
-      {gpus.length ? <div className="gpu-stack">
-        {gpus.map((gpu, index) => {
-          const tone = index === 0 ? "emerald" : "sky";
-          const color = index === 0 ? "var(--emerald)" : "var(--sky)";
-          return (
-            <div className="gpu-unit" key={gpu.id}>
-              <div className="gpu-unit-top gap-2">
-                <span className="gpu-name truncate" title={gpu.name}>{gpu.name}</span>
-                <div className="pointer-events-none ml-auto w-12 shrink-0 sm:w-16">
-                  <GpuSparkline id={gpu.id} name={gpu.name} color={color} />
-                </div>
-                <span className="gpu-val num min-w-[6ch] shrink-0 text-right" style={{ color }}>
-                  <TelemetryValue value={gpu.usagePct} unit="%" />
-                </span>
-              </div>
-              <MetricBar value={gpu.vramUsedMb} max={gpu.vramTotalMb} label={`${gpu.name} VRAM in use`} tone={tone} />
-              <div className="gpu-meta num flex-wrap gap-x-2">
-                <span>
-                  <TelemetryValue value={gpu.tempC} formatter={(v) => formatTemp(v, 1)} unavailable="This adapter did not report a temperature." />
-                  {" · "}
-                  <TelemetryValue value={gpu.powerW} formatter={(v) => formatPower(v, 1)} unavailable="This adapter did not report power draw." />
-                </span>
-                <span>
-                  <TelemetryValue value={gpu.vramUsedMb} formatter={(v) => formatBinaryMb(v, 1)} />
-                  {" / "}
-                  <TelemetryValue value={gpu.vramTotalMb > 0 ? gpu.vramTotalMb : null} formatter={(v) => formatBinaryMb(v, 1)} /> VRAM
-                </span>
-              </div>
-            </div>
-          );
-        })}
-      </div> : <p className="card-hw">Waiting for graphics telemetry.</p>}
+    <MetricCard
+      title="Graphics"
+      subtitle={gpu?.name ?? "Waiting for graphics telemetry"}
+      className="span-6"
+      tone="emerald"
+      status={gpus.length === 1 ? "Live" : undefined}
+      headerAction={switcher}
+      value={<TelemetryValue value={gpu?.usagePct} />}
+      unit={gpu ? "%" : undefined}
+      onClick={() => open("cpu-gpu")}
+      secondary={
+        <>
+          <SubMetric label="VRAM" value={gpu?.vramUsedMb} formatter={(v) => formatBinaryMb(v, 1)} />
+          <SubMetric label="Temp" value={gpu?.tempC} formatter={(v) => formatTemp(v, 1)} color="var(--emerald)" unavailable="This adapter did not report a temperature." />
+          <SubMetric label="Power" value={gpu?.powerW} formatter={(v) => formatPower(v, 1)} unavailable="This adapter did not report power draw." />
+        </>
+      }
+      footer={
+        <>
+          <span>Up to <span className="num">{formatCount(HISTORY_CAPACITY)}</span> samples</span>
+          {gpu && (
+            <span className="card-foot-mono num">
+              <TelemetryValue value={gpu.vramUsedMb} formatter={(v) => formatBinaryMb(v, 1)} />
+              {" / "}
+              <TelemetryValue value={gpu.vramTotalMb > 0 ? gpu.vramTotalMb : null} formatter={(v) => formatBinaryMb(v, 1)} /> VRAM
+            </span>
+          )}
+        </>
+      }
+    >
+      <div className="chart-box pointer-events-none">
+        <UPlotSparkline label={gpu ? `${gpu.name} utilization history` : "GPU utilization history"} height={112} series={series} range={[0, 100]} grid />
+      </div>
     </MetricCard>
   );
 }
@@ -191,12 +237,38 @@ function StorageCard() {
   );
 }
 
+type FpsStatus = "active" | "idle" | "no_permission" | "missing_binary" | "paused";
+
+function describeFpsStatus(fps: (FpsMetrics & { status?: FpsStatus }) | null): string {
+  if (!fps) return "Waiting for frame telemetry";
+  switch (fps.status) {
+    case "no_permission":
+      return "Requires Admin or Performance Log Users for FPS";
+    case "missing_binary":
+      return "PresentMon sidecar missing";
+    case "paused":
+      return "Polling paused";
+    case "idle":
+      return "Idle · Launch a 3D app";
+    case "active":
+      return fps.activeProcess ?? "Active process unavailable";
+    default:
+      return fps.activeProcess ?? (fps.currentFps != null ? "Active process unavailable" : "Idle · Launch a 3D app");
+  }
+}
+
 function DisplayCard() {
   const displays = useStaticSystemInfo()?.displays;
   const primary = displays?.find((display) => display.isPrimary);
-  const fps = useFpsTelemetry();
-  const active = fps?.currentFps != null;
-  const unavailable = fps?.activeProcess ? "Frame rate was not reported for the active process." : "No active 3D window.";
+  const fps = useFpsTelemetry() as (FpsMetrics & { status?: FpsStatus }) | null;
+  const statusText = describeFpsStatus(fps);
+  const unavailable = fps?.status === "no_permission"
+    ? "Requires Admin or Performance Log Users for FPS."
+    : fps?.status === "missing_binary"
+      ? "PresentMon sidecar missing."
+      : fps?.activeProcess
+        ? "Frame rate was not reported for the active process."
+        : "No active 3D window.";
 
   return (
     <MetricCard title="Displays & FPS" subtitle={primary ? `${primary.name} · Primary display` : undefined}
@@ -217,7 +289,7 @@ function DisplayCard() {
       </div>
       <MetricBar label="Frame rate relative to display refresh rate" value={fps?.currentFps ?? null} max={primary?.refreshRateHz ?? 0} tone="emerald" />
       <div className="mb-3 mt-2 flex flex-wrap justify-between gap-x-2 text-[11px] text-[var(--text-muted)]">
-        <span className="min-w-0 truncate" title={fps?.activeProcess ?? undefined}>{fps?.activeProcess ?? (active ? "Active process unavailable" : fps ? "Idle · No active 3D app" : "Waiting for frame telemetry")}</span>
+        <span className="min-w-0 truncate" title={statusText}>{statusText}</span>
         <span className="whitespace-nowrap"><span className="num">1%</span> low · <TelemetryValue value={fps?.onePercentLowFps} digits={0} unit="FPS" unavailable={unavailable} /></span>
       </div>
     </MetricCard>

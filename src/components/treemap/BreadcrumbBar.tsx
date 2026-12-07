@@ -10,6 +10,7 @@ import {
   MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
+  RotateCcw,
   Search,
   X,
 } from "lucide-react";
@@ -34,6 +35,7 @@ interface Props {
   viewMode: ViewMode;
   inspectorCollapsed: boolean;
   excludedCount: number;
+  hasCustomLayout?: boolean;
   query: string;
   searchHits: StorageSearchHit[];
   searchTruncated: boolean;
@@ -47,6 +49,7 @@ interface Props {
   onViewMode: (mode: ViewMode) => void;
   onToggleInspector: () => void;
   onClearExcluded: () => void;
+  onResetLayout?: () => void;
   onQuery: (query: string) => void;
   onJumpToHit: (hit: StorageSearchHit) => void;
 }
@@ -94,6 +97,7 @@ export function BreadcrumbBar({
   viewMode,
   inspectorCollapsed,
   excludedCount,
+  hasCustomLayout = false,
   query,
   searchHits,
   searchTruncated,
@@ -107,6 +111,7 @@ export function BreadcrumbBar({
   onViewMode,
   onToggleInspector,
   onClearExcluded,
+  onResetLayout,
   onQuery,
   onJumpToHit,
 }: Props) {
@@ -213,14 +218,14 @@ export function BreadcrumbBar({
   );
 
   return (
-    <div className="shrink-0 space-y-2 border-b border-[var(--border-hairline)] px-3 py-2">
+    <div className="shrink-0 space-y-2 bg-[var(--bg-card)] px-3 py-2">
       {/* Row 1: Dedicated Full-Width Path Bar */}
       <nav aria-label="Storage path" className="flex min-w-0 items-center gap-1.5">
         <button
           type="button"
           aria-label="Up one folder"
           title="Up one folder (Backspace)"
-          className="grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] text-muted hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
+          className="grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--bg-inset)] text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
           disabled={disabled || trail.length < 2}
           onClick={onUp}
         >
@@ -246,7 +251,7 @@ export function BreadcrumbBar({
                 aria-label={`Show ${collapsedAncestors.length} parent folders`}
                 title={collapsedAncestors.map((c) => c.name).join(" › ")}
                 onClick={() => setOverflowOpen((prev) => !prev)}
-                className="flex h-7 shrink-0 cursor-pointer items-center rounded-md border border-transparent px-1.5 text-muted hover:border-[var(--border-hairline)] hover:bg-surface hover:text-[var(--text-primary)]"
+                className="flex h-7 shrink-0 cursor-pointer items-center rounded-md px-1.5 text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
               >
                 <MoreHorizontal size={14} aria-hidden="true" />
               </button>
@@ -334,12 +339,25 @@ export function BreadcrumbBar({
               ))}
             </div>
           )}
+
+          {hasCustomLayout && onResetLayout && viewMode !== "list" && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={onResetLayout}
+              title="Restore default squarified treemap layout"
+              className="storage-hover-zoom inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[rgba(108,184,216,0.14)] px-2.5 text-[11.5px] font-medium text-[var(--sky)] hover:bg-[rgba(108,184,216,0.22)] disabled:cursor-default disabled:opacity-45"
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              <span>Reset layout</span>
+            </button>
+          )}
         </div>
 
         <div className="ml-auto flex items-center gap-1.5">
           {/* Global Deep Search */}
           <div ref={searchWrapRef} className="relative">
-            <label className="flex h-7.5 w-44 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-2 text-muted transition-all focus-within:w-56 focus-within:border-[var(--sky)]">
+            <label className="flex h-7.5 w-44 items-center gap-1.5 rounded-md bg-[var(--bg-inset)] px-2 text-muted transition-all focus-within:w-56 focus-within:bg-[var(--bg-card-hover)] focus-within:shadow-[0_0_0_2px_rgba(108,184,216,0.22)]">
               <Search size={13} className="shrink-0" aria-hidden="true" />
               <input
                 aria-label="Search files and folders across drive"
@@ -372,7 +390,7 @@ export function BreadcrumbBar({
             onClick={onToggleInspector}
             aria-pressed={!inspectorCollapsed}
             title={inspectorCollapsed ? "Show inspector panel" : "Hide inspector panel (100% width)"}
-            className="grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] text-muted hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+            className="grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--bg-inset)] text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
           >
             {inspectorCollapsed ? <PanelRightOpen size={14} aria-hidden="true" /> : <PanelRightClose size={14} aria-hidden="true" />}
           </button>
@@ -393,7 +411,7 @@ export function BreadcrumbBar({
               type="button"
               aria-pressed={category === key}
               onClick={() => onCategory(category === key ? null : key)}
-              className="flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border-hairline)] px-2 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] aria-pressed:border-[var(--sky)] aria-pressed:bg-[var(--sky-fill)]"
+              className="storage-hover-zoom flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--bg-inset)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[rgba(108,184,216,0.16)] aria-pressed:text-[var(--text-primary)] aria-pressed:shadow-[0_2px_10px_rgba(108,184,216,0.14)]"
             >
               <span className="size-2 shrink-0 rounded-xs" style={{ backgroundColor: categories[key].accent }} aria-hidden="true" />
               <span>{categories[key].label}</span>
@@ -405,7 +423,7 @@ export function BreadcrumbBar({
           <button
             type="button"
             onClick={onClearExcluded}
-            className="ml-auto inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--amber)] bg-[rgba(232,168,76,0.12)] px-2 text-[11px] font-medium text-[var(--amber)] hover:bg-[rgba(232,168,76,0.2)]"
+            className="storage-hover-zoom ml-auto inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-[rgba(232,168,76,0.14)] px-2 text-[11px] font-medium text-[var(--amber)] hover:bg-[rgba(232,168,76,0.22)]"
             title="Restore temporarily hidden folders"
           >
             <EyeOff size={11} aria-hidden="true" />
@@ -420,7 +438,7 @@ export function BreadcrumbBar({
           ref={overflowMenuRef}
           role="menu"
           aria-label="Collapsed parent folders"
-          className="storage-scroll fixed z-50 overflow-y-auto rounded-lg border border-[var(--border-hover)] bg-[rgba(13,18,27,0.98)] p-1.5 shadow-2xl backdrop-blur-md"
+          className="storage-scroll fixed z-50 overflow-y-auto rounded-lg bg-[rgba(13,18,27,0.98)] p-1.5 shadow-[0_14px_36px_rgba(0,0,0,0.55)] backdrop-blur-md"
           style={{
             left: overflowPos.left,
             top: overflowPos.top,
@@ -455,7 +473,7 @@ export function BreadcrumbBar({
       {showDropdown && dropdownPos && createPortal(
         <div
           ref={searchDropdownRef}
-          className="storage-scroll fixed z-50 overflow-y-auto rounded-lg border border-[var(--border-hover)] bg-[rgba(13,18,27,0.98)] p-1.5 shadow-2xl backdrop-blur-md"
+          className="storage-scroll fixed z-50 overflow-y-auto rounded-lg bg-[rgba(13,18,27,0.98)] p-1.5 shadow-[0_14px_36px_rgba(0,0,0,0.55)] backdrop-blur-md"
           style={{
             left: dropdownPos.left,
             top: dropdownPos.top,

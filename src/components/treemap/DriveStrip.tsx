@@ -96,7 +96,7 @@ export function DriveStrip({
                   aria-pressed={selected}
                   onClick={() => onSelect(drive.mountPoint)}
                   title={`${drive.model} (${drive.fileSystem}) · ${formatBytes(used)} / ${formatBytes(drive.totalBytes)} used`}
-                  className="flex h-10 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-panel px-2.5 text-left transition-colors hover:border-[var(--border-hover)] hover:bg-surface aria-pressed:border-[var(--sky)] aria-pressed:bg-[var(--bg-card-hover)]"
+                  className="storage-hover-zoom flex h-10 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg bg-[var(--bg-card)] px-2.5 text-left shadow-[0_4px_14px_rgba(0,0,0,0.2)] hover:bg-[var(--bg-card-hover)] aria-pressed:bg-[rgba(108,184,216,0.14)] aria-pressed:shadow-[0_6px_18px_rgba(108,184,216,0.14)]"
                 >
                   <span
                     className="size-2 shrink-0 rounded-full"
@@ -139,7 +139,7 @@ export function DriveStrip({
             <button
               type="button"
               onClick={onCancel}
-              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--rose)] bg-[rgba(228,99,116,0.14)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[rgba(228,99,116,0.24)]"
+              className="storage-hover-zoom flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[rgba(228,99,116,0.16)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[rgba(228,99,116,0.26)]"
             >
               <Square size={12} aria-hidden="true" /> Cancel scan
             </button>
@@ -150,7 +150,7 @@ export function DriveStrip({
                 disabled={!selectedDrive || busy}
                 onClick={() => onScan(false)}
                 title={selectedSummary ? "Fast incremental sync (USN journal when available)" : "Scan selected drive"}
-                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--sky)] bg-[var(--sky-fill)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-surface disabled:cursor-default disabled:opacity-45"
+                className="storage-hover-zoom flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[rgba(108,184,216,0.16)] px-2.5 text-xs font-medium text-[var(--text-primary)] shadow-[0_4px_14px_rgba(108,184,216,0.12)] hover:bg-[rgba(108,184,216,0.24)] disabled:cursor-default disabled:opacity-45"
               >
                 {selectedSummary ? <Zap size={13} aria-hidden="true" /> : <ScanLine size={13} aria-hidden="true" />}
                 {selectedSummary ? "Fast sync" : "Scan drive"}
@@ -161,7 +161,7 @@ export function DriveStrip({
                   disabled={!selectedDrive || busy}
                   onClick={() => onScan(true)}
                   title="Force a full drive rescan"
-                  className="flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-2 text-xs text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-45"
+                  className="storage-hover-zoom flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--bg-inset)] px-2.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-45"
                 >
                   <RefreshCw size={12} aria-hidden="true" />
                   <span className="hidden sm:inline">Full rescan</span>
@@ -175,7 +175,7 @@ export function DriveStrip({
               onClick={onToggleCompact}
               aria-expanded={!compact}
               title={compact ? "Expand drive cards" : "Collapse drive strip"}
-              className="grid size-8 cursor-pointer place-items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] text-muted hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+              className="grid size-8 cursor-pointer place-items-center rounded-md bg-[var(--bg-inset)] text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
             >
               {compact ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
             </button>
@@ -200,10 +200,10 @@ export function DriveStrip({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => onSelect(drive.mountPoint)}
-                className="w-[min(100%,330px)] shrink-0 cursor-pointer rounded-[var(--radius-card)] border border-[var(--border-hairline)] bg-panel p-3 text-left transition-colors hover:border-[var(--border-hover)] hover:bg-surface aria-pressed:border-[var(--sky)]"
+                className="storage-hover-zoom w-[min(100%,330px)] shrink-0 cursor-pointer rounded-[var(--radius-card)] bg-[var(--bg-card)] p-3 text-left shadow-[0_6px_20px_rgba(0,0,0,0.24)] hover:bg-[var(--bg-card-hover)] aria-pressed:bg-[rgba(108,184,216,0.14)] aria-pressed:shadow-[0_6px_22px_rgba(108,184,216,0.15)]"
               >
                 <span className="mb-2.5 flex items-start gap-2.5">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] text-[var(--sky)]">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-md bg-[var(--bg-inset)] text-[var(--sky)]">
                     <HardDrive size={16} aria-hidden="true" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -228,7 +228,7 @@ export function DriveStrip({
                   <span className="num">{formatBytes(used)} / {formatBytes(drive.totalBytes)}</span>
                   <span className="num text-[var(--emerald)]">{formatBytes(free)} free</span>
                 </span>
-                <span className="mt-2 grid grid-cols-3 gap-1.5 border-t border-[var(--border-hairline)] pt-2">
+                <span className="mt-2.5 grid grid-cols-3 gap-1.5 rounded-md bg-[var(--bg-inset)] px-2 py-1.5">
                   <span className="text-[10.5px] text-muted">
                     Read
                     <span className="num block text-[11.5px] text-[var(--text-secondary)]">
@@ -255,7 +255,7 @@ export function DriveStrip({
       )}
 
       {isScanning && (
-        <div className="flex items-center gap-3 rounded-md border border-[var(--border-hairline)] bg-panel px-3 py-1.5 text-xs" role="status">
+        <div className="flex items-center gap-3 rounded-md bg-[var(--bg-card)] px-3 py-1.5 text-xs shadow-[0_4px_14px_rgba(0,0,0,0.2)]" role="status">
           <span className="font-medium text-[var(--text-primary)]">
             Scanning {activeScanDrive ?? selectedDrive}…
           </span>

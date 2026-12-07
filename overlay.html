@@ -7,22 +7,44 @@
     <title>Privastica Mini-Overlay</title>
   </head>
   <body>
-    <main class="mini-overlay" aria-label="Privastica live telemetry">
-      <div id="metrics" class="overlay-metrics" data-tauri-drag-region>
-        <div class="overlay-metric"><span>CPU</span><strong class="num" id="cpu">—</strong></div>
-        <div class="overlay-metric"><span>GPU</span><strong class="num" id="gpu">—</strong></div>
-        <div class="overlay-metric"><span>RAM</span><strong class="num" id="ram">—</strong></div>
-        <div class="overlay-metric overlay-network"><span>Network · Mbps</span><strong class="num" id="network">—</strong></div>
-        <div class="overlay-metric overlay-fps" id="fps-pill" hidden><span>FPS</span><strong class="num" id="fps">—</strong></div>
-      </div>
-      <div class="overlay-actions">
-        <button type="button" id="lock" aria-label="Lock overlay position" aria-pressed="false" title="Lock overlay position">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-        </button>
-        <button type="button" id="close" aria-label="Hide Mini-Overlay" title="Hide Mini-Overlay">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-        </button>
-      </div>
+    <main class="mini-overlay" aria-label="Privastica live summary">
+      <header class="overlay-header">
+        <span class="overlay-title" id="drag-title" data-tauri-drag-region>LIVE SUMMARY</span>
+        <div class="overlay-actions">
+          <button type="button" id="lock" aria-label="Lock overlay position" aria-pressed="false" title="Lock overlay position">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          </button>
+          <button type="button" id="close" aria-label="Hide Mini-Overlay" title="Hide Mini-Overlay">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </header>
+      <dl id="metrics" class="overlay-metrics" data-tauri-drag-region>
+        <div class="overlay-row">
+          <dt class="overlay-label">CPU</dt>
+          <dd class="overlay-val num val-sky" id="cpu">—</dd>
+        </div>
+        <div class="overlay-row">
+          <dt class="overlay-label">GPU</dt>
+          <dd class="overlay-val num val-emerald" id="gpu">—</dd>
+        </div>
+        <div class="overlay-row">
+          <dt class="overlay-label">RAM</dt>
+          <dd class="overlay-val num" id="ram">—</dd>
+        </div>
+        <div class="overlay-row">
+          <dt class="overlay-label">Temp</dt>
+          <dd class="overlay-val num val-emerald" id="temp">—</dd>
+        </div>
+        <div class="overlay-row">
+          <dt class="overlay-label">Net</dt>
+          <dd class="overlay-val num" id="network">—</dd>
+        </div>
+        <div class="overlay-row" id="fps-row" hidden>
+          <dt class="overlay-label">FPS</dt>
+          <dd class="overlay-val num val-emerald" id="fps">—</dd>
+        </div>
+      </dl>
       <output id="overlay-error" hidden></output>
     </main>
     <script type="module" src="/src/overlay.ts"></script>

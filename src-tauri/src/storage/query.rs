@@ -871,7 +871,7 @@ mod tests {
                 .unwrap();
             assert_eq!(view.category_totals.values().sum::<u64>(), index.sizes[0]);
             assert_eq!(view.category_totals[&FileCategory::Cache], 90);
-            assert_eq!(view.category_totals[&FileCategory::Dev], 40);
+            assert_eq!(view.category_totals[&FileCategory::Dev], 11);
             assert_eq!(
                 view.nodes
                     .iter()

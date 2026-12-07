@@ -10,8 +10,8 @@ import { useSensorsList, useStaticSystemInfo, useTelemetryStore } from "../store
 import { useUiStore } from "../stores/uiStore";
 import { formatCount } from "../utils/format";
 
-const pill = "status-tag cursor-pointer hover:border-[var(--border-hover)] aria-pressed:border-[var(--sky)] aria-pressed:text-[var(--sky)]";
-const select = "status-tag cursor-pointer bg-[var(--bg-inset)] text-[var(--text-secondary)]";
+const pill = "status-tag cursor-pointer border-0 transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[rgba(108,184,216,0.14)] aria-pressed:text-[var(--text-primary)]";
+const select = "status-tag cursor-pointer border-0 bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)]";
 const sensorGroups = ["All", "CPU", "GPU", "Motherboard", "Storage", "Network"];
 const sensorTypes = [
   ["All", "All types"], ["Temperature", "Temp"], ["Clock", "Clock"], ["Power", "Power"],
@@ -75,9 +75,9 @@ function getSensorRows(sensors: SensorReading[], query: string, group: string, t
 
 function SearchInput({ label, query, onChange }: { label: string; query: string; onChange: (query: string) => void }) {
   return (
-    <label className="flex min-h-8 min-w-0 grow items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-3 text-[var(--text-muted)] focus-within:border-[var(--sky)]">
+    <label className="flex min-h-8 min-w-0 grow items-center gap-2 rounded-[var(--radius-pill)] bg-[var(--bg-inset)] px-3 text-[var(--text-muted)] focus-within:shadow-[0_0_0_2px_rgba(108,184,216,0.25)]">
       <Search aria-hidden="true" size={15} className="shrink-0" />
-      <input aria-label={label} type="search" placeholder={label} className="w-full min-w-0 py-1 text-xs text-[var(--text-primary)] outline-none"
+      <input aria-label={label} type="search" placeholder={label} className="w-full min-w-0 py-1 text-xs text-[var(--text-primary)] outline-none focus-visible:shadow-none"
         value={query} onChange={(event) => onChange(event.target.value)} />
     </label>
   );
@@ -178,9 +178,9 @@ function HardwareSensors() {
         }} />
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border-hairline)] bg-[var(--bg-inset)]">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-sm)] bg-[var(--bg-inset)]">
         <div ref={scroll} role="table" aria-label="Hardware sensors" aria-rowcount={rows.length + 1} tabIndex={0}
-          className="min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--sky)]">
+          className="min-h-0 flex-1 overflow-auto focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_rgba(108,184,216,0.25)]">
           <div className="min-w-[540px]">
             <div role="rowgroup" className="sticky top-0 z-10 bg-[var(--bg-card)]">
               <div role="row" aria-rowindex={1} className={`${columnLayout} border-b border-[var(--border-hairline)] text-xs text-[var(--text-muted)]`} style={{ height: rowHeight }}>
@@ -289,9 +289,9 @@ function SignedDrivers() {
         <FilterPills label="Driver class" choices={driverClasses} value={category} onChange={setCategory} />
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border-hairline)] bg-[var(--bg-inset)]">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-sm)] bg-[var(--bg-inset)]">
         <div ref={scroll} role="table" aria-label="Signed drivers" aria-rowcount={results.length + 1} tabIndex={0}
-          className="min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--sky)]">
+          className="min-h-0 flex-1 overflow-auto focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_rgba(108,184,216,0.25)]">
           <div className="min-w-[600px]">
             <div role="rowgroup" className="sticky top-0 z-10 bg-[var(--bg-card)]">
               <div role="row" aria-rowindex={1} className={`${driverColumnLayout} border-b border-[var(--border-hairline)] text-xs text-[var(--text-muted)]`} style={{ height: rowHeight }}>

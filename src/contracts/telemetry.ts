@@ -1,4 +1,8 @@
-import type { FpsMetrics } from "./fps";
+import type { FpsMetrics as FrameTimings } from "./fps";
+
+export interface FpsMetrics extends FrameTimings {
+  status?: "active" | "idle" | "no_permission" | "missing_binary" | "paused";
+}
 
 export interface TelemetryFrame {
   timestampMs: number;

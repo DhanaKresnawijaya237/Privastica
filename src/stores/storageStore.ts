@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { BlockResizeTarget } from "../components/treemap/resizableLayout";
 import { SYNTHETIC_START } from "../contracts/storage";
 import type {
   BloatSummary,
@@ -49,6 +50,7 @@ interface StorageState {
   viewMode: ViewMode;
 
   excludedIds: number[];
+  customLayoutTarget: BlockResizeTarget | null;
   inspectorWidth: number;
   inspectorCollapsed: boolean;
   driveStripExpanded: boolean | null;
@@ -75,6 +77,8 @@ interface StorageState {
   setViewMode: (mode: ViewMode) => void;
   excludeNode: (id: number) => void;
   clearExcluded: () => void;
+  setCustomLayoutTarget: (target: BlockResizeTarget | null) => void;
+  resetCustomLayout: () => void;
   setInspectorWidth: (width: number) => void;
   toggleInspectorCollapsed: () => void;
   setDriveStripExpanded: (expanded: boolean | null) => void;
@@ -121,6 +125,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
   viewMode: "treemap",
 
   excludedIds: [],
+  customLayoutTarget: null,
   inspectorWidth: 310,
   inspectorCollapsed: false,
   driveStripExpanded: null,
@@ -148,6 +153,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
       filterPreset: "all",
       groupBy: "folders",
       excludedIds: [],
+      customLayoutTarget: null,
     });
     if (cached && state.activeScanDrive !== drive) {
       void get().loadSubtree(drive, cached.rootId);
@@ -169,6 +175,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
       scanError: null,
       viewError: "",
       excludedIds: [],
+      customLayoutTarget: null,
     });
 
     void scanDrive(
@@ -270,6 +277,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
         selectedNode: null,
         selectedIds: [],
         hoveredNodeId: null,
+        customLayoutTarget: null,
       });
     } catch (error) {
       if (request !== subtreeRequestToken || get().selectedDrive !== drive) return;
@@ -294,6 +302,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
     selectedNode: null,
     selectedIds: [],
     hoveredNodeId: null,
+    customLayoutTarget: null,
   }),
 
   selectNode: (selectedNode) => set({
@@ -339,6 +348,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
       selectedNode: null,
       selectedIds: [],
       hoveredNodeId: null,
+      customLayoutTarget: null,
     });
     if (state.selectedDrive && state.subtree) {
       const targetId = state.subtree.rootId >= SYNTHETIC_START ? lastRealRootId(state) : state.subtree.rootId;
@@ -356,6 +366,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
       selectedNode: null,
       selectedIds: [],
       hoveredNodeId: null,
+      customLayoutTarget: null,
     });
     if (state.selectedDrive && state.subtree) {
       const targetId = state.subtree.rootId >= SYNTHETIC_START ? lastRealRootId(state) : state.subtree.rootId;
@@ -381,10 +392,15 @@ export const useStorageStore = create<StorageState>((set, get) => ({
           excludedIds: [...state.excludedIds, id],
           selectedIds: state.selectedIds.filter((sid) => sid !== id),
           selectedNode: state.selectedNode?.id === id ? null : state.selectedNode,
+          customLayoutTarget: state.customLayoutTarget?.nodeId === id ? null : state.customLayoutTarget,
         }
   )),
 
-  clearExcluded: () => set({ excludedIds: [] }),
+  clearExcluded: () => set({ excludedIds: [], customLayoutTarget: null }),
+
+  setCustomLayoutTarget: (customLayoutTarget) => set({ customLayoutTarget }),
+
+  resetCustomLayout: () => set({ customLayoutTarget: null }),
 
   setInspectorWidth: (width) => set({ inspectorWidth: Math.max(240, Math.min(480, Math.round(width))) }),
 

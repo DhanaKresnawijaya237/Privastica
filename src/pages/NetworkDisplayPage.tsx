@@ -4,15 +4,16 @@ import { MetricBar } from "../components/charts/MetricBar";
 import { UPlotAreaChart, type ChartSeries } from "../components/charts/UPlotAreaChart";
 import { MetricCard } from "../components/layout/MetricCard";
 import { TelemetryValue } from "../components/layout/TelemetryValue";
+import type { FpsMetrics } from "../contracts/fps";
 import type { NetworkMetrics } from "../contracts/telemetry";
-import { telemetryHistory, useFpsTelemetry, useNetworkList, useStaticSystemInfo } from "../stores/telemetryStore";
+import { pickDefaultAdapter, telemetryHistory, useFpsTelemetry, useNetworkList, useStaticSystemInfo } from "../stores/telemetryStore";
 import { useUiStore } from "../stores/uiStore";
 import { formatCount } from "../utils/format";
 
 const units = { Mbps: 8 / 1e6, "MB/s": 1 / 1e6, "KB/s": 1 / 1000 };
 type Unit = keyof typeof units;
 type UnitSelection = Unit | "Auto";
-const select = "status-tag cursor-pointer bg-[var(--bg-inset)] text-[var(--text-secondary)]";
+const select = "status-tag cursor-pointer border-0 bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)]";
 const frameSeries: readonly ChartSeries[] = [
   { metric: "frameTimeMs", label: "Frame time" },
   { metric: "gpuBusyMs", label: "GPU busy", color: "var(--emerald)" },
@@ -37,7 +38,7 @@ function NetworkPanel() {
   const [selection, setSelection] = useState<UnitSelection>(() => (networkUnitMode === "byterate" ? "MB/s" : "Auto"));
 
   const adapter = adapters.find(({ interfaceName }) => interfaceName === selected)
-    ?? adapters.find(({ isUp }) => isUp) ?? adapters[0];
+    ?? pickDefaultAdapter(adapters);
   const unit: Unit = selection === "Auto"
     ? (networkUnitMode === "byterate" && adapter ? autoByteUnit(adapter) : "Mbps")
     : selection;
@@ -106,7 +107,7 @@ function DisplayPanel() {
         <ul className="grid gap-2">
           {displays.map((display) => (
             <li key={display.id} className="gpu-unit flex items-center gap-3">
-              <div className="flex h-12 w-12 flex-none items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-hairline)] bg-[var(--bg-card)]"
+              <div className="flex h-12 w-12 flex-none items-center justify-center rounded-[var(--radius-sm)] bg-[var(--bg-card)]"
                 style={{ color: display.isPrimary ? "var(--sky)" : "var(--text-caption)" }}>
                 <Monitor aria-hidden="true" size={24} strokeWidth={1.5} />
               </div>
@@ -127,15 +128,46 @@ function DisplayPanel() {
   );
 }
 
+type FpsStatus = "active" | "idle" | "no_permission" | "missing_binary" | "paused";
+
 function FramePanel() {
-  const fps = useFpsTelemetry();
-  const active = fps?.activeProcess || fps?.currentFps != null || fps?.avgFrameTimeMs != null;
+  const fps = useFpsTelemetry() as (FpsMetrics & { status?: FpsStatus }) | null;
+  const active = fps?.status === "active" || Boolean(fps?.activeProcess || fps?.currentFps != null || fps?.avgFrameTimeMs != null);
   const frameTime = fps?.avgFrameTimeMs;
   const busy = fps?.gpuBusyMs;
   const share = frameTime != null && frameTime > 0 && busy != null ? Math.min(1, Math.max(0, busy / frameTime)) : null;
   const bound = share == null ? "Comparison unavailable" : share >= 0.9 ? "Likely GPU-bound"
     : share <= 0.75 ? "Likely CPU-side or frame-rate limited" : "GPU has some headroom";
-  const unavailable = active ? "This frame metric was not reported." : "No active 3D window.";
+  const subtitle = !fps
+    ? "Waiting for frame telemetry"
+    : fps.status === "no_permission"
+      ? "Requires Admin or Performance Log Users for FPS"
+      : fps.status === "missing_binary"
+        ? "PresentMon sidecar missing"
+        : fps.status === "paused"
+          ? "Polling paused"
+          : fps.status === "idle"
+            ? "Idle · Launch a 3D app"
+            : fps.activeProcess ?? (active ? "Active process unavailable" : "Idle · Launch a 3D app");
+  const statusBadge = !fps
+    ? undefined
+    : fps.status === "no_permission"
+      ? "No permission"
+      : fps.status === "missing_binary"
+        ? "Unavailable"
+        : fps.status === "paused"
+          ? "Paused"
+          : active
+            ? "Live"
+            : "Idle";
+  const tone = active ? "emerald" : fps?.status === "no_permission" || fps?.status === "missing_binary" ? "amber" : "sky";
+  const unavailable = fps?.status === "no_permission"
+    ? "Requires Admin or Performance Log Users for FPS."
+    : fps?.status === "missing_binary"
+      ? "PresentMon sidecar missing."
+      : active
+        ? "This frame metric was not reported."
+        : "No active 3D window.";
   const readings = [
     { label: "Current FPS", value: fps?.currentFps, unit: "FPS", digits: 0 },
     { label: <><span className="num">1%</span> low</>, value: fps?.onePercentLowFps, unit: "FPS", digits: 0 },
@@ -144,9 +176,9 @@ function FramePanel() {
   ];
 
   return (
-    <MetricCard title="Live frame performance" className="span-12" tone={active ? "emerald" : "sky"}
-      subtitle={fps?.activeProcess ?? (active ? "Active process unavailable" : fps ? "Idle · No active 3D app" : "Waiting for frame telemetry")}
-      status={active ? "Live" : fps ? "Idle" : undefined}>
+    <MetricCard title="Live frame performance" className="span-12" tone={tone}
+      subtitle={subtitle}
+      status={statusBadge}>
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {readings.map(({ label, value, unit, digits }, index) => (
           <div className="mem-stat" key={index}>

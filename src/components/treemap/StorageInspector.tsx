@@ -51,7 +51,7 @@ interface Props {
 }
 
 const actionClass =
-  "flex min-h-8 cursor-pointer items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-2.5 text-left text-xs text-[var(--text-secondary)] enabled:hover:border-[var(--border-hover)] enabled:hover:bg-surface disabled:cursor-default disabled:opacity-40";
+  "flex min-h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--bg-inset)] px-2.5 text-left text-xs text-[var(--text-secondary)] transition-colors enabled:hover:bg-[var(--bg-card-hover)] enabled:hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40";
 
 export function StorageInspector({
   node,
@@ -92,7 +92,7 @@ export function StorageInspector({
       <aside aria-label="Multi-select storage inspector" className="flex h-full min-h-0 flex-col p-3.5">
         <div className="flex items-center justify-between gap-2 pb-3">
           <div className="flex items-center gap-2">
-            <span className="grid size-8 shrink-0 place-items-center rounded-md border border-[var(--sky)] bg-[var(--sky-fill)] text-[var(--sky)]">
+            <span className="grid size-8 shrink-0 place-items-center rounded-md bg-[rgba(108,184,216,0.14)] text-[var(--sky)]">
               <CheckSquare size={16} aria-hidden="true" />
             </span>
             <div>
@@ -105,13 +105,13 @@ export function StorageInspector({
           <button
             type="button"
             onClick={onClearSelection}
-            className="cursor-pointer rounded-md border border-[var(--border-hairline)] px-2 py-1 text-[11px] text-muted hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+            className="cursor-pointer rounded-md bg-[var(--bg-inset)] px-2 py-1 text-[11px] text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
           >
             Clear
           </button>
         </div>
 
-        <div className="mb-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2.5">
+        <div className="mb-3 rounded-md bg-[var(--bg-inset)] p-2.5">
           <div className="text-[11px] text-muted">Combined reclaimable size</div>
           <div className="num text-xl font-medium text-[var(--sky)]">{formatBytes(totalBytes)}</div>
           <div className="num text-[11px] text-muted">
@@ -128,7 +128,7 @@ export function StorageInspector({
                 key={item.id}
                 onMouseEnter={() => onHover(item.id)}
                 onMouseLeave={() => onHover(null)}
-                className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] px-2 py-1.5 text-xs"
+                className="flex items-center gap-2 rounded-md bg-[var(--bg-inset)] px-2 py-1.5 text-xs transition-colors hover:bg-[var(--bg-card-hover)]"
               >
                 <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: cat.accent }} aria-hidden="true" />
                 <span className="min-w-0 flex-1">
@@ -153,7 +153,7 @@ export function StorageInspector({
           })}
         </div>
 
-        <div className="mt-3 grid gap-1.5 border-t border-[var(--border-hairline)] pt-3">
+        <div className="mt-3 grid gap-1.5 pt-2">
           <button
             type="button"
             disabled={busy || recyclableItems.length === 0}
@@ -185,7 +185,7 @@ export function StorageInspector({
         <div className="shrink-0 space-y-2.5">
           <div className="flex items-center gap-2.5">
             <span
-              className="grid size-8.5 shrink-0 place-items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)]"
+              className="grid size-8.5 shrink-0 place-items-center rounded-md bg-[var(--bg-inset)]"
               style={{ color: details.accent }}
             >
               <Icon size={16} aria-hidden="true" />
@@ -202,7 +202,7 @@ export function StorageInspector({
           </div>
 
           {path && (
-            <div className="flex items-start gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2">
+            <div className="flex items-start gap-2 rounded-md bg-[var(--bg-inset)] p-2">
               <p className="num min-w-0 flex-1 wrap-anywhere text-[11px] text-[var(--text-secondary)]">{path}</p>
               <button
                 type="button"
@@ -216,7 +216,7 @@ export function StorageInspector({
             </div>
           )}
 
-          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-2.5">
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-md bg-[var(--bg-inset)] p-2.5">
             <div className="col-span-2 min-w-0">
               <dt className="text-[11px] text-muted">Size</dt>
               <dd className="num text-lg font-medium text-[var(--text-primary)]">{formatBytes(node.sizeBytes)}</dd>
@@ -240,7 +240,7 @@ export function StorageInspector({
         {/* Top Contents / Small Items Breakdown */}
         {hasContentsSection && (
           <section
-            className="mt-3 flex min-h-[110px] flex-1 flex-col border-t border-[var(--border-hairline)] pt-2.5"
+            className="mt-3 flex min-h-[110px] flex-1 flex-col pt-1"
             aria-label={groupContents ? "Small items breakdown" : "Top contents"}
           >
             <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
@@ -268,12 +268,12 @@ export function StorageInspector({
                         onMouseLeave={() => onHover(null)}
                         onClick={() => onSelect(child)}
                         onDoubleClick={() => { if (child.isDir) onOpen(child.id); }}
-                        className={`block w-full cursor-pointer rounded-md border px-1.5 py-1 text-left transition-colors ${
+                        className={`block w-full cursor-pointer rounded-md px-2 py-1.5 text-left transition-colors ${
                           isSelected
-                            ? "border-[var(--sky)] bg-[var(--sky-fill)]"
+                            ? "bg-[rgba(108,184,216,0.14)] text-[var(--text-primary)]"
                             : isHovered
-                              ? "border-[var(--border-hover)] bg-surface"
-                              : "border-transparent hover:bg-surface"
+                              ? "bg-[var(--bg-card-hover)]"
+                              : "hover:bg-[var(--bg-card-hover)]"
                         }`}
                         title={child.name}
                       >
@@ -305,7 +305,7 @@ export function StorageInspector({
       </div>
 
       {/* Actions */}
-      <div className="mt-3 grid shrink-0 gap-1.5 border-t border-[var(--border-hairline)] pt-2.5">
+      <div className="mt-3 grid shrink-0 gap-1.5 pt-2">
         {canOpen && (
           <button className={actionClass} type="button" disabled={busy} onClick={() => onOpen(node.id)}>
             <Folder size={13} className="text-[var(--sky)]" aria-hidden="true" />

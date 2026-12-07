@@ -140,7 +140,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <span className="settings-opacity">
             <input
               type="range"
-              min={0.65}
+              min={0}
               max={1}
               step={0.01}
               value={localOpacity}

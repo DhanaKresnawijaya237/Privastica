@@ -38,8 +38,8 @@ use tokio::{sync::Notify, time::Instant};
 
 use crate::{
     contracts::{
-        Capabilities, DiskMetrics, DriveInfo, FpsMetrics, SensorReading, StaticSystemInfo,
-        TelemetryFrame,
+        Capabilities, DiskMetrics, DriveInfo, FpsMetrics, FpsStatus, SensorReading,
+        StaticSystemInfo, TelemetryFrame,
     },
     settings::Settings,
 };
@@ -279,10 +279,11 @@ impl Telemetry {
         let always = self.shared.always_track_fps.load(Ordering::Relaxed);
         (self.shared.overlay_visible.load(Ordering::Relaxed)
             || (self.shared.main_visible.load(Ordering::Relaxed)
-                && matches!(
-                    self.shared.active_route.read().unwrap().as_str(),
-                    "overview" | "network-display"
-                )))
+                && (always
+                    || matches!(
+                        self.shared.active_route.read().unwrap().as_str(),
+                        "overview" | "network-display"
+                    ))))
         .then_some(always)
     }
 
@@ -318,6 +319,8 @@ impl Shared {
         let mut os = OsMetrics::new();
         let mut tooltip_at = Instant::now();
         let mut was_active = false;
+        let mut last_main_frame = TelemetryFrame::default();
+        let mut paused_subscription = None;
         loop {
             let changed = self.stream_changed.notified();
             if self.stopped.load(Ordering::Relaxed) {
@@ -330,10 +333,29 @@ impl Shared {
                 os.stop_active_sampling();
             }
             was_active = active;
+            let subscription = if main {
+                self.stream
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            } else {
+                None
+            };
             if self.paused.load(Ordering::Relaxed) {
+                if let Some(subscription) = subscription
+                    && paused_subscription
+                        .as_ref()
+                        .is_none_or(|previous| !Arc::ptr_eq(previous, &subscription))
+                {
+                    let mut frame = last_main_frame.clone();
+                    frame.fps = FpsMetrics::with_status(FpsStatus::Paused);
+                    self.send_frame(&subscription, frame);
+                    paused_subscription = Some(subscription);
+                }
                 changed.await;
                 continue;
             }
+            paused_subscription = None;
             let sampled_at = Instant::now();
             let frame = self.frame(&mut os, main, overlay);
             if sampled_at >= tooltip_at {
@@ -344,23 +366,11 @@ impl Shared {
             if overlay {
                 crate::desktop::publish_overlay(&app, &frame);
             }
+            if let Some(subscription) = subscription {
+                self.send_frame(&subscription, frame.clone());
+            }
             if main {
-                let subscription = self
-                    .stream
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if let Some(subscription) = subscription
-                    && subscription.channel.send(frame).is_err()
-                {
-                    let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
-                    if stream
-                        .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(current, &subscription))
-                    {
-                        *stream = None;
-                    }
-                }
+                last_main_frame = frame;
             }
             let interval = Duration::from_millis(if active {
                 self.interval_ms.load(Ordering::Relaxed)
@@ -371,6 +381,18 @@ impl Shared {
                 biased;
                 _ = changed => {},
                 _ = tokio::time::sleep_until(sampled_at + interval) => {}
+            }
+        }
+    }
+
+    fn send_frame(&self, subscription: &Arc<Subscription>, frame: TelemetryFrame) {
+        if subscription.channel.send(frame).is_err() {
+            let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+            if stream
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, subscription))
+            {
+                *stream = None;
             }
         }
     }
@@ -416,11 +438,12 @@ impl Shared {
             }
         });
         let fps = if active {
-            self.present_mon
-                .read()
-                .map_or_else(|_| empty_fps(), |snapshot| snapshot.fps.clone())
+            self.present_mon.read().map_or_else(
+                |_| FpsMetrics::with_status(FpsStatus::Idle),
+                |snapshot| snapshot.fps.clone(),
+            )
         } else {
-            empty_fps()
+            FpsMetrics::with_status(FpsStatus::Idle)
         };
         TelemetryFrame {
             timestamp_ms,
@@ -488,16 +511,6 @@ fn smart_drive<'a>(snapshot: &'a LhmSnapshot, id: &str) -> Option<&'a SmartDrive
             .as_deref()
             .is_some_and(|device_id| device_id.eq_ignore_ascii_case(id))
     })
-}
-
-fn empty_fps() -> FpsMetrics {
-    FpsMetrics {
-        active_process: None,
-        current_fps: None,
-        one_percent_low_fps: None,
-        avg_frame_time_ms: None,
-        gpu_busy_ms: None,
-    }
 }
 
 #[cfg(windows)]

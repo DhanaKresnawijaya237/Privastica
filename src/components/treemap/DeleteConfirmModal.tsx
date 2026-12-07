@@ -55,7 +55,7 @@ export function DeleteConfirmModal({ items, simulated, pending, error, onCancel,
             : "This item and its contents will go to the Windows Recycle Bin."}
       </p>
 
-      <div className="num mt-4 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-3 text-xs">
+      <div className="num mt-4 rounded-md bg-[var(--bg-inset)] p-3 text-xs">
         {batch ? (
           <>
             <div className="mb-2 flex items-center justify-between text-[var(--text-secondary)]">
@@ -89,7 +89,7 @@ export function DeleteConfirmModal({ items, simulated, pending, error, onCancel,
           type="button"
           disabled={pending}
           onClick={onCancel}
-          className="cursor-pointer rounded-md border border-[var(--border-hover)] px-3 py-2 text-[13px] hover:bg-surface disabled:cursor-default disabled:opacity-50"
+          className="cursor-pointer rounded-md bg-[var(--bg-inset)] px-3 py-2 text-[13px] transition-colors hover:bg-[var(--bg-card-hover)] disabled:cursor-default disabled:opacity-50"
         >
           Cancel
         </button>

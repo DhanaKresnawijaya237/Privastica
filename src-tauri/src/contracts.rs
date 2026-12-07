@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryFrame {
     pub timestamp_ms: u64,
@@ -13,7 +13,7 @@ pub struct TelemetryFrame {
     pub sensors: Vec<SensorReading>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CpuMetrics {
     pub total_usage_pct: f64,
@@ -40,7 +40,7 @@ pub struct GpuMetrics {
     pub vram_total_mb: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryMetrics {
     pub used_mb: u64,
@@ -72,7 +72,7 @@ pub struct NetworkMetrics {
     pub is_up: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FpsMetrics {
     pub active_process: Option<String>,
@@ -80,6 +80,27 @@ pub struct FpsMetrics {
     pub one_percent_low_fps: Option<f64>,
     pub avg_frame_time_ms: Option<f64>,
     pub gpu_busy_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<FpsStatus>,
+}
+
+impl FpsMetrics {
+    pub(crate) fn with_status(status: FpsStatus) -> Self {
+        Self {
+            status: Some(status),
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FpsStatus {
+    Active,
+    Idle,
+    NoPermission,
+    MissingBinary,
+    Paused,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

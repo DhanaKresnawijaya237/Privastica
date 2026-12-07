@@ -7,18 +7,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::contracts::FpsMetrics;
+use crate::contracts::{FpsMetrics, FpsStatus};
 
 #[cfg(windows)]
 use {
     super::{capabilities::can_capture_etw, lhm_bridge::KillOnCloseJob},
+    std::path::Path,
     tauri::async_runtime::JoinHandle,
-    tauri_plugin_shell::process::{CommandChild, CommandEvent},
+    tauri_plugin_shell::{
+        ShellExt,
+        process::{CommandChild, CommandEvent},
+    },
     windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
 };
 
 const WINDOW: Duration = Duration::from_secs(3);
 const STALE: Duration = Duration::from_millis(2500);
+const HOLD_WINDOW: Duration = Duration::from_secs(12);
 
 pub type PresentMonSnapshotStore = Arc<RwLock<PresentMonSnapshot>>;
 
@@ -31,18 +36,8 @@ impl Default for PresentMonSnapshot {
     fn default() -> Self {
         Self {
             available: false,
-            fps: empty_metrics(),
+            fps: FpsMetrics::with_status(FpsStatus::MissingBinary),
         }
-    }
-}
-
-fn empty_metrics() -> FpsMetrics {
-    FpsMetrics {
-        active_process: None,
-        current_fps: None,
-        one_percent_low_fps: None,
-        avg_frame_time_ms: None,
-        gpu_busy_ms: None,
     }
 }
 
@@ -77,11 +72,22 @@ pub(crate) fn start(
     job: Arc<KillOnCloseJob>,
     telemetry: super::Telemetry,
 ) -> Option<PresentMonCapture> {
-    if !can_capture_etw() {
-        return None;
+    let binary = super::sidecar(&app, "PresentMon")
+        .ok()
+        .map(|command| Path::new(std::process::Command::from(command).get_program()).to_owned());
+    let installed = binary.as_ref().is_some_and(|path| path.is_file());
+    let permitted = can_capture_etw();
+    let status = match (installed, permitted) {
+        (false, _) => FpsStatus::MissingBinary,
+        (true, false) => FpsStatus::NoPermission,
+        (true, true) => FpsStatus::Idle,
+    };
+    if let Ok(mut snapshot) = store.write() {
+        snapshot.available = installed && permitted;
+        snapshot.fps = FpsMetrics::with_status(status);
     }
+    let binary = binary.filter(|_| permitted)?;
 
-    let _ = store.write().map(|mut snapshot| snapshot.available = true);
     Some(PresentMonCapture(tauri::async_runtime::spawn(async move {
         use super::os_metrics::ForegroundGpu;
         let mut gpu = None;
@@ -94,33 +100,38 @@ pub(crate) fn start(
                 changed.await;
                 continue;
             };
-            tokio::select! {
-                biased;
-                _ = changed => continue,
-                _ = tokio::time::sleep(CHECK_INTERVAL) => {}
-            }
-            let foreground = foreground_window();
-            let pid = foreground.map(|(_, pid)| pid);
-            let busy = telemetry.gpu_is_busy();
-            let app_rendering = foreground.is_some_and(|(window, pid)| {
-                fullscreen(window)
-                    || gpu
-                        .get_or_insert_with(ForegroundGpu::new)
-                        .as_mut()
-                        .is_some_and(|gpu| gpu.is_rendering(pid))
-            });
-            if !always && !busy && !app_rendering {
-                idle_trigger = None;
-                continue;
-            }
-            let trigger = (pid, busy, app_rendering);
-            if !always && idle_trigger == Some(trigger) {
-                continue;
-            }
+            let trigger = if always {
+                None
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = changed => continue,
+                    _ = tokio::time::sleep(CHECK_INTERVAL) => {}
+                }
+                let foreground = foreground_window();
+                let pid = foreground.map(|(_, pid)| pid);
+                let busy = telemetry.gpu_is_busy();
+                let app_rendering = foreground.is_some_and(|(window, pid)| {
+                    fullscreen(window)
+                        || gpu
+                            .get_or_insert_with(ForegroundGpu::new)
+                            .as_mut()
+                            .is_some_and(|gpu| gpu.is_rendering(pid))
+                });
+                if !busy && !app_rendering {
+                    idle_trigger = None;
+                    continue;
+                }
+                let trigger = Some((pid, busy, app_rendering));
+                if idle_trigger == trigger {
+                    continue;
+                }
+                trigger
+            };
             gpu = None;
 
-            match capture(&app, &store, &job, &telemetry).await {
-                CaptureEnd::Idle => idle_trigger = Some(trigger),
+            match capture(&app, &binary, &store, &job, &telemetry).await {
+                CaptureEnd::Idle => idle_trigger = trigger,
                 CaptureEnd::Inactive => idle_trigger = None,
                 CaptureEnd::Failed => {
                     // Back off on a missing sidecar or unusable ETW session.
@@ -141,6 +152,7 @@ enum CaptureEnd {
 #[cfg(windows)]
 async fn capture(
     app: &tauri::AppHandle,
+    binary: &Path,
     store: &PresentMonSnapshotStore,
     job: &KillOnCloseJob,
     telemetry: &super::Telemetry,
@@ -148,19 +160,31 @@ async fn capture(
     if telemetry.fps_demand().is_none() {
         return CaptureEnd::Inactive;
     }
-    let result = super::sidecar(app, "PresentMon").and_then(|command| {
-        command
-            .args([
-                "--output_stdout",
-                "--no_console_stats",
-                "--v2_metrics",
-                "--qpc_time_ms",
-                "--session_name",
-                SESSION_NAME,
-                "--stop_existing_session",
-            ])
-            .spawn()
-    });
+    let installed = binary.is_file();
+    if let Ok(mut snapshot) = store.write() {
+        snapshot.available = installed;
+        snapshot.fps = FpsMetrics::with_status(if installed {
+            FpsStatus::Idle
+        } else {
+            FpsStatus::MissingBinary
+        });
+    }
+    if !installed {
+        return CaptureEnd::Failed;
+    }
+    let result = app
+        .shell()
+        .command(binary)
+        .args([
+            "--output_stdout",
+            "--no_console_stats",
+            "--v2_metrics",
+            "--qpc_time_ms",
+            "--session_name",
+            SESSION_NAME,
+            "--stop_existing_session",
+        ])
+        .spawn();
     let (mut events, child) = match result {
         Ok(process) => process,
         Err(error) => {
@@ -199,10 +223,15 @@ async fn capture(
             }
             _ = &mut idle_at => {
                 let deadline = last_3d_frame + IDLE_TIMEOUT;
-                if tokio::time::Instant::now() >= deadline {
-                    return CaptureEnd::Idle;
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    if telemetry.fps_demand() != Some(true) {
+                        return CaptureEnd::Idle;
+                    }
+                    idle_at.as_mut().reset(now + IDLE_TIMEOUT);
+                } else {
+                    idle_at.as_mut().reset(deadline);
                 }
-                idle_at.as_mut().reset(deadline);
             }
             _ = tick.tick() => {
                 let now = Instant::now();
@@ -213,10 +242,10 @@ async fn capture(
             }
             event = events.recv() => match event {
                 Some(CommandEvent::Stdout(line)) => {
-                    if let Some(row) = parser.frame(&line) {
-                        if row.pid != own_pid && !is_shell(row.application) && row.is_3d {
-                            last_3d_frame = tokio::time::Instant::now();
-                        }
+                    if let Some(row) = parser.frame(&line)
+                        && row.pid != own_pid && row.is_3d && !is_shell(row.application)
+                    {
+                        last_3d_frame = tokio::time::Instant::now();
                         tracker.push(row, Instant::now());
                     }
                 }
@@ -246,7 +275,7 @@ impl Drop for CaptureSession {
         }
         stop_etw_session();
         if let Ok(mut snapshot) = self.store.write() {
-            snapshot.fps = empty_metrics();
+            snapshot.fps = FpsMetrics::with_status(FpsStatus::Idle);
         }
     }
 }
@@ -668,6 +697,7 @@ impl ProcessFrames {
             one_percent_low_fps: Some(1000.0 / slowest_frame_time_ms),
             avg_frame_time_ms: Some(avg_frame_time_ms),
             gpu_busy_ms: (gpu_count > 0).then(|| gpu_total / gpu_count as f64),
+            status: Some(FpsStatus::Active),
         })
     }
 }
@@ -676,7 +706,7 @@ impl ProcessFrames {
 struct ForegroundFrames {
     foreground: Option<u32>,
     current: Option<ProcessFrames>,
-    held: Option<(ProcessFrames, Instant)>,
+    held: Option<(ProcessFrames, Instant, FpsMetrics)>,
 }
 
 impl ForegroundFrames {
@@ -689,15 +719,15 @@ impl ForegroundFrames {
         if self
             .held
             .as_ref()
-            .is_some_and(|(process, until)| now < *until && Some(process.pid) == pid)
+            .is_some_and(|(process, until, _)| now < *until && Some(process.pid) == pid)
         {
-            self.current = self.held.take().map(|(process, _)| process);
+            self.current = self.held.take().map(|(process, _, _)| process);
         }
         if let Some(mut previous) = previous
             && !previous.shell
-            && previous.metrics(now).is_some()
+            && let Some(fps) = previous.metrics(now)
         {
-            self.held = Some((previous, now + WINDOW));
+            self.held = Some((previous, now + HOLD_WINDOW, fps));
         }
     }
 
@@ -706,7 +736,7 @@ impl ForegroundFrames {
             self.current
                 .get_or_insert_with(|| ProcessFrames::new(row.pid, row.application))
                 .push(row, now);
-        } else if let Some((process, until)) = &mut self.held
+        } else if let Some((process, until, _)) = &mut self.held
             && process.pid == row.pid
             && now < *until
         {
@@ -715,26 +745,26 @@ impl ForegroundFrames {
     }
 
     fn metrics(&mut self, now: Instant) -> FpsMetrics {
-        if self.held.as_ref().is_some_and(|(_, until)| now >= *until) {
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|(_, until, _)| now >= *until)
+        {
             self.held = None;
         }
-        let current = match self.current.as_mut() {
-            Some(process) => {
-                let fps = process.metrics(now);
-                if !process.shell
-                    && let Some(fps) = fps
-                {
-                    return fps;
-                }
-                fps
+        if let Some(process) = &mut self.current
+            && !process.shell
+            && let Some(fps) = process.metrics(now)
+        {
+            return fps;
+        }
+        if let Some((process, _, held_fps)) = &mut self.held {
+            if let Some(fps) = process.metrics(now) {
+                *held_fps = fps;
             }
-            None => None,
-        };
-        self.held
-            .as_mut()
-            .and_then(|(process, _)| process.metrics(now))
-            .or(current)
-            .unwrap_or_else(empty_metrics)
+            return held_fps.clone();
+        }
+        FpsMetrics::with_status(FpsStatus::Idle)
     }
 }
 
@@ -825,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn holds_the_game_during_brief_focus_changes() {
+    fn holds_the_last_game_sample_for_twelve_seconds_after_focus_changes() {
         let now = Instant::now();
         let mut tracker = ForegroundFrames::default();
         tracker.set_foreground(Some(42), now);
@@ -855,20 +885,12 @@ mod tests {
             Some("game.exe")
         );
 
-        let end = focus_change + WINDOW;
-        feed(
-            "Application,ProcessID,CPUStartQPCTime,SwapChainAddress\n\
-             game.exe,42,2020,0x1\n\
-             game.exe,42,2030,0x1",
-            &mut tracker,
-            end - Duration::from_secs(1),
-        );
-        assert!(
-            tracker
-                .metrics(end - Duration::from_millis(1))
-                .active_process
-                .is_some()
-        );
-        assert!(tracker.metrics(end).active_process.is_none());
+        let end = focus_change + Duration::from_secs(12);
+        let held = tracker.metrics(end - Duration::from_millis(1));
+        assert_eq!(held.current_fps, Some(100.0));
+        assert_eq!(held.status, Some(FpsStatus::Active));
+        let expired = tracker.metrics(end);
+        assert_eq!(expired.current_fps, None);
+        assert_eq!(expired.status, Some(FpsStatus::Idle));
     }
 }

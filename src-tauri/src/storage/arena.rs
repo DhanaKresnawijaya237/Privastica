@@ -325,7 +325,24 @@ impl StorageIndex {
             .then(|| self.category(parent));
         let is_dir = self.is_dir(node);
         let name = self.name(node);
-        let rule = classifier::path_rule(name, is_dir, inherited.as_ref());
+        let rule = if parent == NONE {
+            classifier::root_rule(name)
+        } else {
+            let grandparent = self.parents[parent as usize];
+            let mut root_components = classifier::path_components(self.name(0)).rev();
+            let (parent_name, grandparent_name) = match grandparent {
+                NONE => (
+                    root_components.next().unwrap_or_default(),
+                    root_components.next().unwrap_or_default(),
+                ),
+                0 => (
+                    self.name(parent),
+                    root_components.next().unwrap_or_default(),
+                ),
+                _ => (self.name(parent), self.name(grandparent)),
+            };
+            classifier::path_rule(name, is_dir, inherited, parent_name, grandparent_name)
+        };
         let category = rule.unwrap_or_else(|| {
             if is_dir {
                 FileCategory::Other
@@ -436,21 +453,26 @@ impl StorageIndex {
     fn roll(&mut self, node: u32) {
         let mut size = 0u64;
         let mut files = 0u32;
-        let mut largest = None;
+        let flags = self.flags_and_cat[node as usize];
+        let mut category_bytes = [0u64; CATEGORIES.len()];
         for &child in self.children(node) {
             let child_size = self.sizes[child as usize];
             size = size.saturating_add(child_size);
             files = files.saturating_add(self.file_count(child));
-            let key = (Reverse(child_size), child);
-            if largest.is_none_or(|previous| key < previous) {
-                largest = Some(key);
+            if flags & PATH_RULE == 0 {
+                let bytes = &mut category_bytes[self.category(child) as usize];
+                *bytes = bytes.saturating_add(child_size);
             }
         }
         self.sizes[node as usize] = size;
         self.file_counts[self.directory_rows.row(node)] = files;
-        let flags = self.flags_and_cat[node as usize];
         if flags & PATH_RULE == 0 {
-            let category = largest.map_or(FileCategory::Other, |(_, child)| self.category(child));
+            let category = CATEGORIES
+                .into_iter()
+                .zip(category_bytes)
+                .filter(|&(_, bytes)| bytes > 0)
+                .max_by_key(|&(category, bytes)| (bytes, Reverse(category)))
+                .map_or(FileCategory::Other, |(category, _)| category);
             self.flags_and_cat[node as usize] = (flags & !CATEGORY_MASK) | category as u8;
         }
     }
@@ -608,5 +630,66 @@ impl StorageIndex {
             + self.mft.as_ref().map_or(0, |mft| {
                 mft.mft_to_node.capacity() * 4 + mft.sequences.capacity() * 2
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use FileCategory::*;
+
+    #[test]
+    fn rolls_up_the_category_with_the_most_combined_bytes() {
+        let mut index =
+            StorageIndex::new(Path::new(r"C:\"), 1000, FileIdentity { volume: 0, id: 0 });
+        let mixed = index.add(0, "Mixed", true, 0, 0).unwrap();
+        let empty = index.add(mixed, "Empty", true, 0, 0).unwrap();
+        let video = index.add(mixed, "movie.mp4", false, 100, 0).unwrap();
+        let notes = index.add(mixed, "notes.txt", false, 60, 0).unwrap();
+        index.add(mixed, "report.pdf", false, 60, 0).unwrap();
+        index.build_rows(&AtomicBool::new(false)).unwrap();
+
+        assert_eq!(index.children(mixed)[0], video);
+        assert_eq!(index.category(mixed), Documents);
+        assert_eq!(index.category(empty), Other);
+        index.detach(notes);
+        assert_eq!(index.category(mixed), Media);
+    }
+
+    #[test]
+    fn classifies_bin_files_by_their_windows_folder_ancestry() {
+        let mut index =
+            StorageIndex::new(Path::new(r"C:\"), 1000, FileIdentity { volume: 0, id: 0 });
+        let mut files = Vec::new();
+        for (folders, category) in [
+            ("Games", Other),
+            ("Program Files/Steam/steamapps", Apps),
+            ("Program Files/Steam/ShaderCache", Cache),
+            ("Program Files/Microsoft VS Code/resources", Dev),
+            ("Projects/models", Dev),
+            ("Users/Me/AppData/Local/Programs/Game", Apps),
+        ] {
+            let mut parent = 0;
+            for folder in folders.split('/') {
+                parent = index.add(parent, folder, true, 0, 0).unwrap();
+            }
+            let file = index.add(parent, "data.bin", false, 1, 0).unwrap();
+            files.push((file, category));
+        }
+        index.build_rows(&AtomicBool::new(false)).unwrap();
+
+        for (file, category) in files {
+            assert_eq!(index.category(file), category, "{:?}", index.path(file));
+        }
+
+        let mut subtree = StorageIndex::new(
+            Path::new(r"C:\Users\Me\AppData\Local"),
+            1000,
+            FileIdentity { volume: 0, id: 0 },
+        );
+        let programs = subtree.add(0, "Programs", true, 0, 0).unwrap();
+        let bin = subtree.add(programs, "data.bin", false, 1, 0).unwrap();
+        subtree.build_rows(&AtomicBool::new(false)).unwrap();
+        assert_eq!(subtree.category(bin), Apps);
     }
 }
