@@ -12,12 +12,14 @@ pub(crate) struct OverlayPosition {
     pub y: i32,
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Route {
     #[default]
     Overview,
-    CpuGpu,
+    #[serde(alias = "cpu-gpu")]
+    Cpu,
+    Gpu,
     Memory,
     Storage,
     NetworkDisplay,
@@ -28,7 +30,8 @@ impl Route {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Overview => "overview",
-            Self::CpuGpu => "cpu-gpu",
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
             Self::Memory => "memory",
             Self::Storage => "storage",
             Self::NetworkDisplay => "network-display",
@@ -36,6 +39,20 @@ impl Route {
         }
     }
 }
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum OverviewRow {
+    Processors,
+    System,
+    Network,
+}
+
+const DEFAULT_OVERVIEW_ROWS: [OverviewRow; 3] = [
+    OverviewRow::Processors,
+    OverviewRow::System,
+    OverviewRow::Network,
+];
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -46,6 +63,8 @@ pub(crate) struct Settings {
     pub launch_on_startup: bool,
     pub pinned_sensor_ids: Vec<String>,
     pub always_track_fps: bool,
+    pub selected_gpu_id: Option<String>,
+    pub overview_row_order: Vec<OverviewRow>,
     pub overlay_enabled: bool,
     pub overlay_position: Option<OverlayPosition>,
     pub overlay_opacity: f64,
@@ -60,6 +79,8 @@ impl Default for Settings {
             launch_on_startup: false,
             pinned_sensor_ids: Vec::new(),
             always_track_fps: false,
+            selected_gpu_id: None,
+            overview_row_order: DEFAULT_OVERVIEW_ROWS.to_vec(),
             overlay_enabled: false,
             overlay_position: None,
             overlay_opacity: 0.9,
@@ -76,6 +97,8 @@ pub(crate) struct SettingsPatch {
     launch_on_startup: Option<bool>,
     pinned_sensor_ids: Option<Vec<String>>,
     always_track_fps: Option<bool>,
+    selected_gpu_id: Option<String>,
+    overview_row_order: Option<Vec<OverviewRow>>,
     pub overlay_enabled: Option<bool>,
     overlay_opacity: Option<f64>,
 }
@@ -100,6 +123,12 @@ impl SettingsPatch {
         if let Some(value) = self.always_track_fps {
             settings.always_track_fps = value;
         }
+        if let Some(value) = self.selected_gpu_id {
+            settings.selected_gpu_id = Some(value);
+        }
+        if let Some(value) = self.overview_row_order {
+            settings.overview_row_order = value;
+        }
         if let Some(value) = self.overlay_enabled {
             settings.overlay_enabled = value;
         }
@@ -120,6 +149,25 @@ impl Settings {
         self.pinned_sensor_ids
             .retain(|id| !id.is_empty() && seen.insert(id.clone()));
         self.pinned_sensor_ids.truncate(4);
+        if self
+            .selected_gpu_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            self.selected_gpu_id = None;
+        }
+        let mut normalized_rows = Vec::with_capacity(DEFAULT_OVERVIEW_ROWS.len());
+        for row in self.overview_row_order.drain(..) {
+            if !normalized_rows.contains(&row) {
+                normalized_rows.push(row);
+            }
+        }
+        for row in DEFAULT_OVERVIEW_ROWS {
+            if !normalized_rows.contains(&row) {
+                normalized_rows.push(row);
+            }
+        }
+        self.overview_row_order = normalized_rows;
     }
 }
 
@@ -227,5 +275,46 @@ mod tests {
             restored.normalize();
             assert_eq!(restored.overlay_opacity, expected);
         }
+    }
+
+    #[test]
+    fn legacy_cpu_gpu_route_migrates_to_cpu() {
+        let restored: Settings =
+            serde_json::from_str(r#"{"lastActiveRoute":"cpu-gpu"}"#).unwrap();
+        assert_eq!(restored.last_active_route, Route::Cpu);
+        assert_eq!(restored.last_active_route.as_str(), "cpu");
+        assert_eq!(Route::Gpu.as_str(), "gpu");
+    }
+
+    #[test]
+    fn overview_row_order_deduplicates_and_fills_missing_rows() {
+        let mut settings = Settings::default();
+        SettingsPatch {
+            overview_row_order: Some(vec![OverviewRow::Network, OverviewRow::Network]),
+            ..Default::default()
+        }
+        .apply(&mut settings);
+        assert_eq!(
+            settings.overview_row_order,
+            vec![OverviewRow::Network, OverviewRow::Processors, OverviewRow::System]
+        );
+    }
+
+    #[test]
+    fn selected_gpu_id_persists_and_clears_blank() {
+        let mut settings = Settings::default();
+        SettingsPatch {
+            selected_gpu_id: Some("/gpu-nvidia/0".into()),
+            ..Default::default()
+        }
+        .apply(&mut settings);
+        assert_eq!(settings.selected_gpu_id.as_deref(), Some("/gpu-nvidia/0"));
+
+        SettingsPatch {
+            selected_gpu_id: Some("   ".into()),
+            ..Default::default()
+        }
+        .apply(&mut settings);
+        assert_eq!(settings.selected_gpu_id, None);
     }
 }
