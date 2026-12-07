@@ -7,6 +7,8 @@ export {
   evictDriveIndex,
   getBloatSummary,
   getStorageSubtree,
+  listCachedDrives,
+  loadCachedDrive,
   moveManyToRecycleBin,
   moveToRecycleBin,
   rescanFolder,

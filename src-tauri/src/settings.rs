@@ -61,6 +61,7 @@ pub(crate) struct Settings {
     pub last_active_route: Route,
     pub minimize_to_tray_on_close: bool,
     pub launch_on_startup: bool,
+    pub auto_elevate: bool,
     pub pinned_sensor_ids: Vec<String>,
     pub always_track_fps: bool,
     pub selected_gpu_id: Option<String>,
@@ -77,6 +78,7 @@ impl Default for Settings {
             last_active_route: Route::Overview,
             minimize_to_tray_on_close: true,
             launch_on_startup: false,
+            auto_elevate: true,
             pinned_sensor_ids: Vec::new(),
             always_track_fps: false,
             selected_gpu_id: None,
@@ -95,6 +97,7 @@ pub(crate) struct SettingsPatch {
     last_active_route: Option<Route>,
     minimize_to_tray_on_close: Option<bool>,
     launch_on_startup: Option<bool>,
+    auto_elevate: Option<bool>,
     pinned_sensor_ids: Option<Vec<String>>,
     always_track_fps: Option<bool>,
     selected_gpu_id: Option<String>,
@@ -116,6 +119,9 @@ impl SettingsPatch {
         }
         if let Some(value) = self.launch_on_startup {
             settings.launch_on_startup = value;
+        }
+        if let Some(value) = self.auto_elevate {
+            settings.auto_elevate = value;
         }
         if let Some(value) = self.pinned_sensor_ids {
             settings.pinned_sensor_ids = value;
@@ -316,5 +322,39 @@ mod tests {
         }
         .apply(&mut settings);
         assert_eq!(settings.selected_gpu_id, None);
+    }
+
+    #[test]
+    fn auto_elevate_defaults_true_and_persists_opt_out() {
+        assert!(Settings::default().auto_elevate);
+
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.auto_elevate);
+
+        let dir = std::env::temp_dir().join(format!(
+            "privastica-settings-test-{}",
+            std::process::id()
+        ));
+        let path = dir.join("settings.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let store = SettingsStore::load(path.clone(), None);
+        assert!(store.get().auto_elevate);
+
+        let updated = store
+            .update(
+                SettingsPatch {
+                    auto_elevate: Some(false),
+                    ..Default::default()
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(!updated.auto_elevate);
+
+        let reloaded = SettingsStore::load(path, None);
+        assert!(!reloaded.get().auto_elevate);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

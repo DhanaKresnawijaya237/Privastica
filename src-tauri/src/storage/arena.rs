@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
-use crate::contracts::{FileCategory, StorageNode};
+use crate::contracts::{FileCategory, ScanMethod, StorageNode};
 
 use super::{FileIdentity, SYNTHETIC_START, check_cancel, classifier, query::Groups};
 
@@ -32,7 +32,7 @@ pub(super) const CATEGORIES: [FileCategory; 8] = [
 #[derive(Default)]
 pub(super) struct MftLookup {
     pub mft_to_node: Vec<u32>,
-    sequences: Vec<u16>,
+    pub(super) sequences: Vec<u16>,
     #[cfg(windows)]
     pub cursor: Option<ntfs_reader::JournalPosition>,
 }
@@ -70,9 +70,9 @@ impl MftLookup {
 }
 
 #[derive(Default)]
-struct DirectoryRows {
-    bits: Vec<u64>,
-    prefix_counts: Vec<u32>,
+pub(super) struct DirectoryRows {
+    pub bits: Vec<u64>,
+    pub prefix_counts: Vec<u32>,
 }
 
 impl DirectoryRows {
@@ -93,26 +93,46 @@ impl DirectoryRows {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct ScanMeta {
+    pub duration_ms: u64,
+    pub method: ScanMethod,
+    pub scanned_at_unix: u64,
+    pub fallback_reason: Option<String>,
+}
+
+impl Default for ScanMeta {
+    fn default() -> Self {
+        Self {
+            duration_ms: 0,
+            method: ScanMethod::Walk,
+            scanned_at_unix: 0,
+            fallback_reason: None,
+        }
+    }
+}
+
 pub(super) struct StorageIndex {
-    names_blob: Vec<u8>,
+    pub(super) names_blob: Vec<u8>,
     name_cache: Vec<u32>,
-    name_offset: Vec<u32>,
-    name_len: Vec<u16>,
+    pub(super) name_offset: Vec<u32>,
+    pub(super) name_len: Vec<u16>,
     pub parents: Vec<u32>,
     pub sizes: Vec<u64>,
-    file_counts: Vec<u32>,
+    pub(super) file_counts: Vec<u32>,
     pub modified_unix: Vec<u32>,
-    flags_and_cat: Vec<u8>,
-    directory_rows: DirectoryRows,
-    children_offset: Vec<u32>,
-    children_flat: Vec<u32>,
+    pub(super) flags_and_cat: Vec<u8>,
+    pub(super) directory_rows: DirectoryRows,
+    pub(super) children_offset: Vec<u32>,
+    pub(super) children_flat: Vec<u32>,
     // Replace only the CSR rows affected by a rescan. A full scan compacts them again.
-    changed_rows: HashMap<u32, Vec<u32>>,
+    pub(super) changed_rows: HashMap<u32, Vec<u32>>,
     pub mft: Option<MftLookup>,
     pub root_id: u32,
     id_capacity: u32,
     pub total_drive_bytes: u64,
     pub identity: FileIdentity,
+    pub meta: ScanMeta,
     pub groups: Mutex<Groups>,
 }
 
@@ -137,12 +157,148 @@ impl StorageIndex {
             id_capacity: 0,
             total_drive_bytes,
             identity,
+            meta: ScanMeta::default(),
             groups: Mutex::default(),
         };
         index
             .add(NONE, &root.to_string_lossy(), true, 0, 0)
             .expect("drive root fits in arena");
         index
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_parts(
+        names_blob: Vec<u8>,
+        name_offset: Vec<u32>,
+        name_len: Vec<u16>,
+        parents: Vec<u32>,
+        sizes: Vec<u64>,
+        file_counts: Vec<u32>,
+        modified_unix: Vec<u32>,
+        flags_and_cat: Vec<u8>,
+        directory_rows: DirectoryRows,
+        children_offset: Vec<u32>,
+        children_flat: Vec<u32>,
+        changed_rows: HashMap<u32, Vec<u32>>,
+        mft: Option<MftLookup>,
+        total_drive_bytes: u64,
+        identity: FileIdentity,
+        meta: ScanMeta,
+    ) -> Result<Self, String> {
+        let node_count = parents.len();
+        if node_count == 0 || node_count > SYNTHETIC_START as usize {
+            return Err("Invalid node count in cached storage index.".into());
+        }
+        if name_offset.len() != node_count
+            || name_len.len() != node_count
+            || sizes.len() != node_count
+            || modified_unix.len() != node_count
+            || flags_and_cat.len() != node_count
+        {
+            return Err("Mismatched column lengths in cached storage index.".into());
+        }
+        let words = node_count.div_ceil(64);
+        if directory_rows.bits.len() != words || directory_rows.prefix_counts.len() != words {
+            return Err("Invalid directory bitmap in cached storage index.".into());
+        }
+        if children_offset.len() != file_counts.len() + 1 {
+            return Err("Invalid CSR offsets in cached storage index.".into());
+        }
+        let mut prev_off = 0u32;
+        for &off in &children_offset {
+            if off < prev_off || off as usize > children_flat.len() {
+                return Err("Corrupt CSR offset range in cached storage index.".into());
+            }
+            prev_off = off;
+        }
+        for &child in &children_flat {
+            if child as usize >= node_count {
+                return Err("Out-of-bounds child index in cached storage index.".into());
+            }
+        }
+        for (&parent, children) in &changed_rows {
+            if parent as usize >= node_count {
+                return Err("Out-of-bounds changed_rows key in cached storage index.".into());
+            }
+            for &child in children {
+                if child as usize >= node_count {
+                    return Err("Out-of-bounds changed_rows child in cached storage index.".into());
+                }
+            }
+        }
+        let names_str = std::str::from_utf8(&names_blob)
+            .map_err(|_| "Invalid UTF-8 name blob in cached storage index.")?;
+        for i in 0..node_count {
+            let start = name_offset[i] as usize;
+            let end = start
+                .checked_add(usize::from(name_len[i]))
+                .ok_or("Name slice overflow in cached storage index.")?;
+            if end > names_blob.len()
+                || !names_str.is_char_boundary(start)
+                || !names_str.is_char_boundary(end)
+            {
+                return Err("Out-of-bounds or invalid UTF-8 name slice in cached storage index.".into());
+            }
+            let parent = parents[i];
+            if parent != NONE && parent as usize >= node_count {
+                return Err("Out-of-bounds parent index in cached storage index.".into());
+            }
+            if (flags_and_cat[i] & CATEGORY_MASK) as usize >= CATEGORIES.len() {
+                return Err("Invalid category tag in cached storage index.".into());
+            }
+            if flags_and_cat[i] & DIR != 0 && directory_rows.row(i as u32) >= file_counts.len() {
+                return Err("Directory row index out of bounds in cached storage index.".into());
+            }
+        }
+        if let Some(lookup) = &mft {
+            for &slot in &lookup.mft_to_node {
+                if slot != NONE && slot as usize >= node_count {
+                    return Err("Out-of-bounds MFT lookup slot in cached storage index.".into());
+                }
+            }
+        }
+
+        let mut index = Self {
+            names_blob,
+            name_cache: Vec::new(),
+            name_offset,
+            name_len,
+            parents,
+            sizes,
+            file_counts,
+            modified_unix,
+            flags_and_cat,
+            directory_rows,
+            children_offset,
+            children_flat,
+            changed_rows,
+            mft,
+            root_id: 0,
+            id_capacity: 0,
+            total_drive_bytes,
+            identity,
+            meta,
+            groups: Mutex::default(),
+        };
+        index.assign_node_ids()?;
+        Ok(index)
+    }
+
+    pub(super) fn assign_node_ids(&mut self) -> Result<(), String> {
+        let count = self.len() as u32;
+        let capacity = count
+            .saturating_add((count / 4).max(65_536))
+            .min(SYNTHETIC_START);
+        #[allow(deprecated)]
+        let start = NEXT_NODE
+            .fetch_update(Relaxed, Relaxed, |id| {
+                let remaining = SYNTHETIC_START - id;
+                (remaining >= count).then(|| id + capacity.min(remaining))
+            })
+            .map_err(|_| "Storage node IDs exhausted. Restart Privastica.".to_string())?;
+        self.root_id = start;
+        self.id_capacity = capacity.min(SYNTHETIC_START - start);
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -421,19 +577,7 @@ impl StorageIndex {
 
     pub fn finish(&mut self, cancel: &AtomicBool) -> Result<(), String> {
         self.build_rows(cancel)?;
-        let count = self.len() as u32;
-        let capacity = count
-            .saturating_add((count / 4).max(65_536))
-            .min(SYNTHETIC_START);
-        #[allow(deprecated)]
-        let start = NEXT_NODE
-            .fetch_update(Relaxed, Relaxed, |id| {
-                let remaining = SYNTHETIC_START - id;
-                (remaining >= count).then(|| id + capacity.min(remaining))
-            })
-            .map_err(|_| "Storage node IDs exhausted. Restart Privastica.".to_string())?;
-        self.root_id = start;
-        self.id_capacity = capacity.min(SYNTHETIC_START - start);
+        self.assign_node_ids()?;
         self.names_blob.shrink_to_fit();
         self.name_offset.shrink_to_fit();
         self.name_len.shrink_to_fit();

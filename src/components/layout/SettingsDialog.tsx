@@ -11,6 +11,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const interval = useUiStore((state) => state.pollingIntervalMs);
   const minimize = useUiStore((state) => state.minimizeToTrayOnClose);
   const startup = useUiStore((state) => state.launchOnStartup);
+  const autoElevate = useUiStore((state) => state.autoElevate ?? true);
   const alwaysTrackFps = useUiStore((state) => state.alwaysTrackFps ?? false);
   const overlay = useUiStore((state) => state.overlayEnabled);
   const opacity = useUiStore((state) => state.overlayOpacity);
@@ -122,6 +123,22 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             checked={startup}
             disabled={useMock}
             onChange={(event) => applyPatch({ launchOnStartup: event.target.checked })}
+          />
+        </label>
+
+        <label className="settings-row items-start">
+          <span className="flex flex-col gap-0.5 pr-3">
+            <span>Request Administrator permission on startup</span>
+            <span className="text-[11px] font-normal text-muted">
+              Unlocks instant MFT storage scans, full sensors, and FPS capture
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            className="mt-1 shrink-0"
+            checked={autoElevate}
+            disabled={useMock}
+            onChange={(event) => applyPatch({ autoElevate: event.target.checked })}
           />
         </label>
 

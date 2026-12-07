@@ -268,7 +268,7 @@ while (Date.now() - t0 < 10000) {
     expression: `(() => {
       const title = document.querySelector('.page-title')?.textContent?.trim() ?? null;
       const cpu = document.querySelector('.metric-primary')?.textContent?.trim() ?? null;
-      const gpuCard = [...document.querySelectorAll('.content > .card')].find(c => c.querySelector('.card-title')?.textContent?.trim() === 'Graphics');
+      const gpuCard = [...document.querySelectorAll('.content .card')].find(c => c.querySelector('.card-title')?.textContent?.trim() === 'Graphics');
       const gpu = gpuCard?.querySelector('.card-hw')?.textContent?.trim() ?? null;
       return { ready: Boolean(cpu && /\\d/.test(cpu)), title, cpu, gpu };
     })()`,
@@ -351,6 +351,8 @@ $psi.FileName = Join-Path $stageDir "privastica.exe"
 $psi.WorkingDirectory = $stageDir
 $psi.UseShellExecute = $false
 $psi.EnvironmentVariables["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--remote-debugging-port=$CdpPort"
+$psi.EnvironmentVariables["WEBVIEW2_USER_DATA_FOLDER"] = (Join-Path $stageDir "wv2")
+$psi.EnvironmentVariables["PRIVASTICA_NO_AUTO_ELEVATE"] = "1"
 $psi.EnvironmentVariables["APPDATA"] = $benchAppData
 $psi.EnvironmentVariables["LOCALAPPDATA"] = $benchAppData
 
@@ -367,7 +369,7 @@ try {
   # Verify live telemetry on Active Overview
   $activeCheck = Invoke-CdpEval $CdpPort @"
 (() => {
-  const gpus = [...document.querySelectorAll('.content > .card')].find(c => c.querySelector('.card-title')?.textContent?.trim() === 'Graphics');
+  const gpus = [...document.querySelectorAll('.content .card')].find(c => c.querySelector('.card-title')?.textContent?.trim() === 'Graphics');
   return {
     title: document.querySelector('.page-title')?.textContent?.trim(),
     gpuSubtitle: gpus?.querySelector('.card-hw')?.textContent?.trim() ?? null,
@@ -412,15 +414,20 @@ try {
       Write-Output ("JS Heap Soak (${SoakSeconds}s @ 1Hz) => start: {0} MB -> end: {1} MB (delta: {2} MB)" -f $soak.startHeap.usedMB, $soak.endHeap.usedMB, $soak.deltaUsedMB)
     }
 
-    # Verify both GPUs on CPU & GPU page + all hardware sensors on Sensors page, then restore Overview
-    $null = Invoke-CdpEval $CdpPort "(() => { const btn = [...document.querySelectorAll('.nav-btn')].find(b => b.textContent.includes('CPU')); btn?.click(); return true; })()"
+    # Verify separated CPU and GPU pages + all hardware sensors on Sensors page, then restore Overview
+    $null = Invoke-CdpEval $CdpPort "(() => { const btn = [...document.querySelectorAll('.nav-btn')].find(b => b.textContent.trim() === 'CPU' || b.getAttribute('title') === 'CPU'); btn?.click(); return true; })()"
     Start-Sleep -Seconds 2
-    $gpuCheck = Invoke-CdpEval $CdpPort "(() => ({ title: document.querySelector('.page-title')?.textContent?.trim(), gpus: [...document.querySelectorAll('.card-hw, .gpu-name, h3, .card-title')].map(e => e.textContent.trim()).filter(t => /NVIDIA|Intel|AMD|RTX|Iris|Radeon/i.test(t)) }))()"
-    Write-Output ("CPU & GPU Check => " + ($gpuCheck | ConvertTo-Json -Compress))
+    $cpuCheck = Invoke-CdpEval $CdpPort "(() => ({ title: document.querySelector('.page-title')?.textContent?.trim(), cpuModel: document.querySelector('.card-hw')?.textContent?.trim() ?? null, cores: document.querySelectorAll('[aria-label=\"Per-core CPU utilization\"] li').length }))()"
+    Write-Output ("CPU Page Check => " + ($cpuCheck | ConvertTo-Json -Compress))
+
+    $null = Invoke-CdpEval $CdpPort "(() => { const btn = [...document.querySelectorAll('.nav-btn')].find(b => b.textContent.trim() === 'GPU' || b.getAttribute('title') === 'GPU'); btn?.click(); return true; })()"
+    Start-Sleep -Seconds 2
+    $gpuCheck = Invoke-CdpEval $CdpPort "(() => ({ title: document.querySelector('.page-title')?.textContent?.trim(), activeGpu: document.querySelector('.card-hw')?.textContent?.trim() ?? null, adapters: [...document.querySelectorAll('[aria-label=\"Graphics adapter\"] button')].map(b => b.textContent.trim()) }))()"
+    Write-Output ("GPU Page Check => " + ($gpuCheck | ConvertTo-Json -Compress))
 
     $null = Invoke-CdpEval $CdpPort "(() => { const btn = [...document.querySelectorAll('.nav-btn')].find(b => b.textContent.includes('Sensors')); btn?.click(); return true; })()"
     Start-Sleep -Seconds 2
-    $sensorsCheck = Invoke-CdpEval $CdpPort "(() => ({ title: document.querySelector('.page-title')?.textContent?.trim(), rows: document.querySelectorAll('tbody tr, .sensor-row').length }))()"
+    $sensorsCheck = Invoke-CdpEval $CdpPort "(() => ({ title: document.querySelector('.page-title')?.textContent?.trim(), rowCount: Number(document.querySelector('[role=\"table\"][aria-label=\"Hardware sensors\"]')?.getAttribute('aria-rowcount') || 0), footer: document.querySelector('.card-foot')?.textContent?.trim() ?? null }))()"
     Write-Output ("Sensors Check => " + ($sensorsCheck | ConvertTo-Json -Compress))
 
     $null = Invoke-CdpEval $CdpPort "(() => { const btn = [...document.querySelectorAll('.nav-btn')].find(b => b.textContent.includes('Overview')); btn?.click(); return true; })()"

@@ -1,5 +1,5 @@
-import { ChevronDown, ChevronUp, HardDrive, RefreshCw, ScanLine, Square, Zap } from "lucide-react";
-import type { StorageScanEvent } from "../../contracts/storage";
+import { ChevronDown, ChevronUp, HardDrive, History, RefreshCw, ScanLine, Square, Zap } from "lucide-react";
+import type { CachedDriveSummary, StorageScanEvent } from "../../contracts/storage";
 import type { DriveInfo } from "../../contracts/system";
 import { useMock } from "../../services/ipc";
 import type { DriveScanSummary, ScanStatus } from "../../stores/storageStore";
@@ -20,21 +20,44 @@ const smartTagClass: Record<DriveInfo["smartStatus"], string> = {
   Unknown: "status-sky",
 };
 
-function scanBadge(summary?: DriveScanSummary) {
-  if (!summary) return null;
-  if (summary.method === "usn") {
-    return { label: `USN · ${formatDuration(summary.durationMs)}`, tone: "status-emerald" };
+function formatSavedAge(scannedAtUnix?: number): string | null {
+  if (!scannedAtUnix || scannedAtUnix <= 0) return null;
+  const elapsedSec = Math.max(0, Math.floor(Date.now() / 1000) - scannedAtUnix);
+  if (elapsedSec < 60) return "Saved · just now";
+  const mins = Math.floor(elapsedSec / 60);
+  if (mins < 60) return `Saved · ${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Saved · ${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `Saved · ${days}d ago`;
+}
+
+function lookupCached(
+  cachedDrives: Record<string, CachedDriveSummary>,
+  mountPoint: string,
+): CachedDriveSummary | undefined {
+  if (cachedDrives[mountPoint]) return cachedDrives[mountPoint];
+  const match = mountPoint.trim().match(/^([a-zA-Z])/);
+  return match ? cachedDrives[`${match[1].toUpperCase()}:\\`] : undefined;
+}
+
+function scanBadge(summary?: DriveScanSummary, cached?: CachedDriveSummary) {
+  const source = summary ?? cached;
+  if (!source) return null;
+  if (source.method === "usn") {
+    return { label: `USN · ${formatDuration(source.durationMs)}`, tone: "status-emerald" };
   }
-  if (summary.method === "mft") {
-    return { label: `MFT · ${formatDuration(summary.durationMs)}`, tone: "status-sky" };
+  if (source.method === "mft") {
+    return { label: `MFT · ${formatDuration(source.durationMs)}`, tone: "status-sky" };
   }
-  return { label: `Walk · ${formatDuration(summary.durationMs)}`, tone: "status-amber" };
+  return { label: `Walk · ${formatDuration(source.durationMs)}`, tone: "status-amber" };
 }
 
 interface Props {
   drives: DriveInfo[];
   selectedDrive: string | null;
   scannedDrives: Record<string, DriveScanSummary>;
+  cachedDrives?: Record<string, CachedDriveSummary>;
   activeScanDrive: string | null;
   scanStatus: ScanStatus;
   scanProgress: Extract<StorageScanEvent, { type: "progress" }> | null;
@@ -51,6 +74,7 @@ export function DriveStrip({
   drives,
   selectedDrive,
   scannedDrives,
+  cachedDrives = {},
   activeScanDrive,
   scanStatus,
   scanProgress,
@@ -66,6 +90,9 @@ export function DriveStrip({
   const validDrives = drives.filter((drive) => Boolean(drive.mountPoint?.trim()) && drive.totalBytes > 0);
   const isScanning = scanStatus === "scanning" || Boolean(activeScanDrive);
   const selectedSummary = selectedDrive ? scannedDrives[selectedDrive] : undefined;
+  const selectedCached = selectedDrive ? lookupCached(cachedDrives, selectedDrive) : undefined;
+  const savedAtUnix = selectedSummary?.scannedAtUnix ?? selectedCached?.scannedAtUnix;
+  const savedAgeLabel = selectedSummary ? formatSavedAge(savedAtUnix) : null;
 
   const findDisk = (drive: DriveInfo) =>
     disks.find(({ id, mountPoints }) => id === drive.id && mountPoints.includes(drive.mountPoint))
@@ -81,7 +108,8 @@ export function DriveStrip({
               const disk = findDisk(drive);
               const selected = drive.mountPoint === selectedDrive;
               const summary = scannedDrives[drive.mountPoint];
-              const badge = scanBadge(summary);
+              const cached = lookupCached(cachedDrives, drive.mountPoint);
+              const badge = scanBadge(summary, cached);
               const used = selected && useMock && scannedBytes !== undefined ? scannedBytes : drive.totalBytes - drive.freeBytes;
               const free = Math.max(0, drive.totalBytes - used);
               const pct = drive.totalBytes > 0 ? Math.min(100, Math.max(0, (used / drive.totalBytes) * 100)) : 0;
@@ -145,6 +173,15 @@ export function DriveStrip({
             </button>
           ) : (
             <>
+              {savedAgeLabel && (
+                <span
+                  className="status-tag hidden shrink-0 items-center gap-1 bg-[var(--bg-inset)] text-[10.5px] text-muted md:inline-flex"
+                  title={savedAtUnix ? `Last scanned ${new Date(savedAtUnix * 1000).toLocaleString()}` : undefined}
+                >
+                  <History size={11} aria-hidden="true" />
+                  <span className="num">{savedAgeLabel}</span>
+                </span>
+              )}
               <button
                 type="button"
                 disabled={!selectedDrive || busy}
@@ -189,7 +226,8 @@ export function DriveStrip({
             const disk = findDisk(drive);
             const selected = drive.mountPoint === selectedDrive;
             const summary = scannedDrives[drive.mountPoint];
-            const badge = scanBadge(summary);
+            const cached = lookupCached(cachedDrives, drive.mountPoint);
+            const badge = scanBadge(summary, cached);
             const used = selected && useMock && scannedBytes !== undefined ? scannedBytes : drive.totalBytes - drive.freeBytes;
             const free = Math.max(0, drive.totalBytes - used);
             const pct = drive.totalBytes > 0 ? Math.min(100, Math.max(0, (used / drive.totalBytes) * 100)) : 0;

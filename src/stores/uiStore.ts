@@ -161,6 +161,7 @@ export async function loadDesktopSettings() {
         : "overview";
     useUiStore.setState({
       ...settings,
+      autoElevate: settings.autoElevate ?? true,
       lastActiveRoute: migratedRoute,
       selectedGpuId: settings.selectedGpuId ?? null,
       overviewRowOrder: normalizeOverviewRowOrder(settings.overviewRowOrder),

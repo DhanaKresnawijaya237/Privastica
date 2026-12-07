@@ -64,3 +64,13 @@ export interface StorageSearchResponse {
   hits: StorageSearchHit[];
   truncated: boolean;
 }
+
+export interface CachedDriveSummary {
+  drive: string;
+  rootId: number;
+  totalBytes: number;
+  durationMs: number;
+  method: ScanMethod;
+  scannedAtUnix: number;
+  fallbackReason?: string;
+}

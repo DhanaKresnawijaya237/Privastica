@@ -11,8 +11,8 @@ use std::sync::{
 use std::time::Duration;
 
 use contracts::{
-    BloatSummary, StaticSystemInfo, StorageFilterPreset, StorageGroupBy, StorageScanEvent,
-    StorageSearchResponse, StorageSubtreeResponse, TelemetryFrame,
+    BloatSummary, CachedDriveSummary, StaticSystemInfo, StorageFilterPreset, StorageGroupBy,
+    StorageScanEvent, StorageSearchResponse, StorageSubtreeResponse, TelemetryFrame,
 };
 use settings::{Settings, SettingsPatch, SettingsStore};
 use storage::Storage;
@@ -155,6 +155,25 @@ fn cancel_scan(state: State<'_, AppState>, drive: String) -> Result<(), String> 
 #[tauri::command]
 fn evict_drive_index(state: State<'_, AppState>, drive: String) -> Result<(), String> {
     state.storage.evict_drive_index(&drive)
+}
+
+#[tauri::command]
+async fn list_cached_drives(state: State<'_, AppState>) -> Result<Vec<CachedDriveSummary>, String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || storage.list_cached_drives())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn load_cached_drive(
+    state: State<'_, AppState>,
+    drive: String,
+) -> Result<CachedDriveSummary, String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || storage.load_cached_drive(&drive))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -306,18 +325,67 @@ fn relaunch_as_admin(_app: AppHandle) -> Result<(), String> {
     Err("Administrator relaunch is available on Windows.".into())
 }
 
+#[cfg(windows)]
+fn maybe_auto_elevate(settings: &Settings) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        Win32::{
+            Foundation::{ERROR_CANCELLED, GetLastError, SetLastError, WIN32_ERROR},
+            UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        },
+        core::{PCWSTR, w},
+    };
+
+    if !settings.auto_elevate
+        || telemetry::capabilities::is_elevated()
+        || std::env::args_os().any(|arg| arg == "--no-auto-elevate")
+        || std::env::var_os("PRIVASTICA_NO_AUTO_ELEVATE").as_deref() == Some(OsStr::new("1"))
+    {
+        return;
+    }
+
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    let executable: Vec<u16> = executable.as_os_str().encode_wide().chain([0]).collect();
+    let (result, error) = unsafe {
+        SetLastError(WIN32_ERROR(0));
+        let result = ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(executable.as_ptr()),
+            w!("--no-auto-elevate"),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        (result.0 as isize, GetLastError())
+    };
+    if result > 32 {
+        std::process::exit(0);
+    } else if error != ERROR_CANCELLED {
+        eprintln!(
+            "Auto-elevation did not launch (shell code {result}, Windows error {}); continuing in Standard mode.",
+            error.0
+        );
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .setup(|app| {
-            let lhm = LhmSnapshotStore::default();
-            let presentmon = PresentMonSnapshotStore::default();
             let settings = SettingsStore::load(
                 app.path().app_config_dir()?.join("settings.json"),
                 app.autolaunch().is_enabled().ok(),
             );
             let initial = settings.get();
+            #[cfg(windows)]
+            maybe_auto_elevate(&initial);
+
+            let lhm = LhmSnapshotStore::default();
+            let presentmon = PresentMonSnapshotStore::default();
             let main_visible = true;
             #[cfg(windows)]
             let job = Arc::new(lhm_bridge::KillOnCloseJob::new()?);
@@ -337,6 +405,7 @@ pub fn run() {
                 &initial,
                 main_visible,
             );
+            let storage_cache_dir = app.path().app_local_data_dir()?.join("storage-cache");
             app.manage(AppState {
                 #[cfg(windows)]
                 presentmon: presentmon_bridge::start(
@@ -346,7 +415,7 @@ pub fn run() {
                     telemetry.clone(),
                 ),
                 telemetry,
-                storage: Arc::new(Storage::default()),
+                storage: Arc::new(Storage::with_cache_dir(storage_cache_dir)),
                 settings,
                 desktop_change: tokio::sync::Mutex::new(()),
                 main_destroyed: tokio::sync::Notify::new(),
@@ -385,6 +454,8 @@ pub fn run() {
             scan_drive,
             cancel_scan,
             evict_drive_index,
+            list_cached_drives,
+            load_cached_drive,
             rescan_folder,
             get_storage_subtree,
             get_bloat_summary,

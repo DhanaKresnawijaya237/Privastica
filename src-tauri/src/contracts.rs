@@ -234,7 +234,7 @@ pub struct StorageNode {
     pub modified_unix: Option<u32>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ScanMethod {
     Mft,
@@ -340,6 +340,19 @@ pub struct StorageBreadcrumb {
     pub id: u32,
     pub name: String,
     pub size_bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedDriveSummary {
+    pub drive: String,
+    pub root_id: u32,
+    pub total_bytes: u64,
+    pub duration_ms: u64,
+    pub method: ScanMethod,
+    pub scanned_at_unix: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 #[cfg(test)]

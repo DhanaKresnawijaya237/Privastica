@@ -13,6 +13,7 @@ export interface UserSettings {
   lastActiveRoute: Route;
   minimizeToTrayOnClose: boolean;
   launchOnStartup: boolean;
+  autoElevate?: boolean;
   pinnedSensorIds: string[];
   alwaysTrackFps?: boolean;
   selectedGpuId?: string | null;
@@ -29,6 +30,7 @@ export const defaultSettings: UserSettings = {
   lastActiveRoute: "overview",
   minimizeToTrayOnClose: true,
   launchOnStartup: false,
+  autoElevate: true,
   pinnedSensorIds: [],
   alwaysTrackFps: false,
   selectedGpuId: null,

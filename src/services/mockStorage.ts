@@ -2,6 +2,7 @@ import { SYNTHETIC_START } from "../contracts/storage";
 import type {
   BloatBucket,
   BloatSummary,
+  CachedDriveSummary,
   FileCategory,
   StorageBreadcrumb,
   StorageFilterPreset,
@@ -519,6 +520,31 @@ export function getStorageSubtree(
 
 let scanTimer: ReturnType<typeof setInterval> | undefined;
 let hasScannedOnce = false;
+let mockCachedSummary: CachedDriveSummary | null = null;
+
+function saveMockCache(durationMs: number, method: "mft" | "usn") {
+  mockCachedSummary = {
+    drive: mountPoint,
+    rootId: root.id,
+    totalBytes: root.sizeBytes,
+    durationMs,
+    method,
+    scannedAtUnix: Math.floor(Date.now() / 1000),
+  };
+}
+
+export function listCachedDrives(): CachedDriveSummary[] {
+  return mockCachedSummary ? [{ ...mockCachedSummary }] : [];
+}
+
+export function loadCachedDrive(drive: string): CachedDriveSummary {
+  checkDrive(drive);
+  if (!mockCachedSummary) {
+    throw new Error("No saved scan cache for this drive.");
+  }
+  hasScannedOnce = true;
+  return { ...mockCachedSummary };
+}
 
 export function scanDrive(
   drive: string,
@@ -534,11 +560,13 @@ export function scanDrive(
     // Fast USN delta sync simulation
     scanTimer = setInterval(() => {
       cancelScan(drive);
+      const durationMs = Math.max(38, Date.now() - started);
+      saveMockCache(durationMs, "usn");
       onEvent({
         type: "complete",
         rootId: root.id,
         totalBytes: sizeBytes,
-        durationMs: Math.max(38, Date.now() - started),
+        durationMs,
         method: "usn",
       });
     }, 45);
@@ -551,11 +579,13 @@ export function scanDrive(
     if (steps >= 5) {
       cancelScan(drive);
       hasScannedOnce = true;
+      const durationMs = Date.now() - started;
+      saveMockCache(durationMs, "mft");
       onEvent({
         type: "complete",
         rootId: root.id,
         totalBytes: sizeBytes,
-        durationMs: Date.now() - started,
+        durationMs,
         method: "mft",
       });
       return;

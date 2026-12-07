@@ -49,6 +49,7 @@ export default function StoragePage() {
     scanProgress,
     scanError,
     scannedDrives,
+    cachedDrives,
     subtree,
     breadcrumb,
     bloatSummary,
@@ -69,6 +70,8 @@ export default function StoragePage() {
     driveStripExpanded,
     filtersExpanded,
     selectDrive,
+    refreshCachedDrives,
+    restoreCachedDrive,
     startDriveScan,
     stopDriveScan,
     loadSubtree,
@@ -138,13 +141,37 @@ export default function StoragePage() {
     setSmallGroupItems(null);
   }, [subtree?.rootId, groupBy, filterPreset]);
 
-  // Auto-select first valid drive if none selected
+  // Discover saved on-disk scan caches on mount
   useEffect(() => {
+    void refreshCachedDrives();
+  }, [refreshCachedDrives]);
+
+  // Auto-select first valid drive (or first saved cached drive while WMI inventory loads)
+  useEffect(() => {
+    if (selectedDrive) return;
     const validDrives = drives.filter((d) => Boolean(d.mountPoint?.trim()) && d.totalBytes > 0);
-    if (!selectedDrive && validDrives[0]) {
+    if (validDrives[0]) {
       selectDrive(validDrives[0].mountPoint);
+      return;
     }
-  }, [drives, selectDrive, selectedDrive]);
+    const cachedKeys = Object.keys(cachedDrives);
+    if (cachedKeys[0]) {
+      selectDrive(cachedKeys[0]);
+    }
+  }, [drives, cachedDrives, selectDrive, selectedDrive]);
+
+  // Auto-restore saved cache for selected drive when idle
+  useEffect(() => {
+    if (!selectedDrive || activeScanDrive === selectedDrive || subtree || loadingSubtree || scanStatus !== "idle") {
+      return;
+    }
+    const key = selectedDrive.trim().match(/^([a-zA-Z])/)
+      ? `${selectedDrive.trim()[0].toUpperCase()}:\\`
+      : selectedDrive;
+    if (cachedDrives[selectedDrive] || cachedDrives[key]) {
+      void restoreCachedDrive(selectedDrive);
+    }
+  }, [selectedDrive, activeScanDrive, subtree, loadingSubtree, scanStatus, cachedDrives, restoreCachedDrive]);
 
   const nodes = useMemo(() => new Map(subtree?.nodes.map((node) => [node.id, node])), [subtree]);
   const root = subtree ? nodes.get(subtree.rootId) : undefined;
@@ -503,6 +530,7 @@ export default function StoragePage() {
         drives={drives}
         selectedDrive={selectedDrive}
         scannedDrives={scannedDrives}
+        cachedDrives={cachedDrives}
         activeScanDrive={activeScanDrive}
         scanStatus={scanStatus}
         scanProgress={scanProgress}

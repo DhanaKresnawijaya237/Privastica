@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { defaultSettings, type SettingsPatch, type UserSettings } from "../contracts/settings";
 import type {
   BloatSummary,
+  CachedDriveSummary,
   StorageFilterPreset,
   StorageGroupBy,
   StorageScanEvent,
@@ -98,6 +99,16 @@ export async function cancelScan(drive: string): Promise<void> {
 export async function evictDriveIndex(drive: string): Promise<void> {
   if (useMock) return mock.evictDriveIndex(drive);
   return invoke("evict_drive_index", { drive });
+}
+
+export async function listCachedDrives(): Promise<CachedDriveSummary[]> {
+  if (useMock) return mock.listCachedDrives();
+  return invoke("list_cached_drives");
+}
+
+export async function loadCachedDrive(drive: string): Promise<CachedDriveSummary> {
+  if (useMock) return mock.loadCachedDrive(drive);
+  return invoke("load_cached_drive", { drive });
 }
 
 export async function rescanFolder(drive: string, nodeId: number): Promise<StorageSubtreeResponse> {
