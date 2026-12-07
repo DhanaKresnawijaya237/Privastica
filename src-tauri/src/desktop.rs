@@ -11,7 +11,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::{
     AppState,
-    contracts::{GpuMetrics, TelemetryFrame},
+    contracts::{GpuMetrics, NetworkMetrics, TelemetryFrame},
     settings::{OverlayPosition, Settings, SettingsPatch},
 };
 
@@ -327,10 +327,66 @@ fn show_overlay(app: &AppHandle, saved: Option<OverlayPosition>) -> Result<(), S
 }
 
 fn active_gpu(frame: &TelemetryFrame) -> Option<&GpuMetrics> {
-    frame
-        .gpus
+    let priority = |gpu: &GpuMetrics| {
+        let preferred_vendor =
+            gpu.id.starts_with("/gpu-nvidia/") || gpu.id.starts_with("/gpu-amd/");
+        (preferred_vendor, gpu.vram_total_mb)
+    };
+    frame.gpus.iter().max_by(|left, right| {
+        priority(left)
+            .cmp(&priority(right))
+            .then_with(|| left.usage_pct.total_cmp(&right.usage_pct))
+    })
+}
+
+fn active_adapter(adapters: &[NetworkMetrics]) -> Option<&NetworkMetrics> {
+    adapters
         .iter()
-        .max_by(|left, right| left.usage_pct.total_cmp(&right.usage_pct))
+        .filter(|adapter| adapter.is_up)
+        .max_by_key(|adapter| {
+            (
+                adapter_priority(&adapter.interface_name),
+                adapter
+                    .rx_bytes_per_sec
+                    .saturating_add(adapter.tx_bytes_per_sec),
+                adapter.link_speed_mbps,
+            )
+        })
+}
+
+#[cfg(windows)]
+fn adapter_priority(name: &str) -> u8 {
+    use windows::{
+        Win32::{
+            Foundation::ERROR_SUCCESS,
+            NetworkManagement::IpHelper::{
+                ConvertInterfaceAliasToLuid, GetIfEntry2, IF_TYPE_IEEE80211, MIB_IF_ROW2,
+            },
+        },
+        core::PCWSTR,
+    };
+
+    let alias: Vec<_> = name.encode_utf16().chain([0]).collect();
+    let mut row = MIB_IF_ROW2::default();
+    if unsafe { ConvertInterfaceAliasToLuid(PCWSTR(alias.as_ptr()), &mut row.InterfaceLuid) }
+        != ERROR_SUCCESS
+        || unsafe { GetIfEntry2(&mut row) } != ERROR_SUCCESS
+    {
+        return 0;
+    }
+
+    // HardwareInterface is the first bit in MIB_IF_ROW2's status flags.
+    let physical = row.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
+    match (physical, row.Type == IF_TYPE_IEEE80211) {
+        (true, true) => 2,
+        (true, false) => 1,
+        _ => 0,
+    }
+}
+
+#[cfg(not(windows))]
+fn adapter_priority(_: &str) -> u8 {
+    0
 }
 
 fn ram_pct(frame: &TelemetryFrame) -> f64 {
@@ -365,23 +421,22 @@ struct OverlayTelemetry {
     cpu_temp: Option<f64>,
     gpu_pct: Option<f64>,
     gpu_temp: Option<f64>,
+    gpu_name: Option<String>,
     ram_pct: f64,
+    ram_used_mb: u64,
+    ram_total_mb: u64,
     rx_mbps: f64,
     tx_mbps: f64,
+    rx_bytes_per_sec: u64,
+    tx_bytes_per_sec: u64,
     fps: Option<f64>,
 }
 
 pub(crate) fn publish_overlay(app: &AppHandle, frame: &TelemetryFrame) {
     let gpu = active_gpu(frame);
-    let (rx, tx) = frame.network.iter().filter(|adapter| adapter.is_up).fold(
-        (0.0, 0.0),
-        |(rx, tx), adapter| {
-            (
-                rx + adapter.rx_bytes_per_sec as f64,
-                tx + adapter.tx_bytes_per_sec as f64,
-            )
-        },
-    );
+    let (rx, tx) = active_adapter(&frame.network).map_or((0, 0), |adapter| {
+        (adapter.rx_bytes_per_sec, adapter.tx_bytes_per_sec)
+    });
     let _ = app.emit_to(
         OVERLAY,
         "overlay-telemetry",
@@ -390,9 +445,14 @@ pub(crate) fn publish_overlay(app: &AppHandle, frame: &TelemetryFrame) {
             cpu_temp: frame.cpu.package_temp_c,
             gpu_pct: gpu.map(|gpu| gpu.usage_pct),
             gpu_temp: gpu.and_then(|gpu| gpu.temp_c),
+            gpu_name: gpu.map(|gpu| gpu.name.clone()),
             ram_pct: ram_pct(frame),
-            rx_mbps: rx * 8.0 / 1e6,
-            tx_mbps: tx * 8.0 / 1e6,
+            ram_used_mb: frame.memory.used_mb,
+            ram_total_mb: frame.memory.total_mb,
+            rx_mbps: rx as f64 * 8.0 / 1e6,
+            tx_mbps: tx as f64 * 8.0 / 1e6,
+            rx_bytes_per_sec: rx,
+            tx_bytes_per_sec: tx,
             fps: frame.fps.current_fps,
         },
     );

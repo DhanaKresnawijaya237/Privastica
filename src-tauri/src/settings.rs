@@ -115,7 +115,7 @@ impl Settings {
         if !matches!(self.polling_interval_ms, 500 | 1000 | 2000) {
             self.polling_interval_ms = 1000;
         }
-        self.overlay_opacity = self.overlay_opacity.clamp(0.65, 1.0);
+        self.overlay_opacity = self.overlay_opacity.clamp(0.0, 1.0);
         let mut seen = std::collections::HashSet::new();
         self.pinned_sensor_ids
             .retain(|id| !id.is_empty() && seen.insert(id.clone()));
