@@ -428,6 +428,7 @@ mod process {
                 }
 
                 let (mut events, mut child) = match crate::telemetry::sidecar(&app, "lhm-bridge")
+                    .map(|command| command.env("DOTNET_GCConserveMemory", "9"))
                     .and_then(|command| command.spawn())
                 {
                     Ok(process) => process,

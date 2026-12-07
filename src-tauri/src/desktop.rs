@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use serde::Serialize;
 use tauri::{
@@ -64,7 +64,10 @@ pub(crate) fn install_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = tray.set_tooltip(Some("Privastica · Polling paused"));
                 }
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                app.state::<AppState>().exiting.store(true, Ordering::SeqCst);
+                app.exit(0);
+            }
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
@@ -74,12 +77,114 @@ pub(crate) fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn show_main(app: &AppHandle) {
+#[cfg(windows)]
+pub(crate) fn trim_process_working_set() {
+    use windows::Win32::System::{ProcessStatus::EmptyWorkingSet, Threading::GetCurrentProcess};
+    unsafe {
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn trim_process_working_set() {}
+
+#[cfg(windows)]
+fn webview_browser_args() -> String {
+    const LEAN_ARGS: &str = "--single-process --disable-gpu --enable-low-end-device-mode --disable-webgl --disable-webgl2 --disable-3d-apis --disable-accelerated-2d-canvas --disable-software-rasterizer --disable-audio-output --mute-audio --disable-speech-api --disable-notifications --renderer-process-limit=1 --no-first-run --no-default-browser-check --disable-domain-reliability --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-default-apps --disable-translate --disable-features=msEdgeSpellcheck,msEdgeSidebarV2,msEdgeCollections,Translate,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,AutofillServerCommunication,BackForwardCache --js-flags=--max-old-space-size=32 --disk-cache-size=1 --media-cache-size=1";
+    match std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+        Ok(extra) if !extra.trim().is_empty() => format!("{LEAN_ARGS} {}", extra.trim()),
+        _ => LEAN_ARGS.to_owned(),
+    }
+}
+
+pub(crate) fn create_main(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("main") {
+        return Ok(existing);
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .ok_or("The main window configuration is missing.")?;
+    let builder = WebviewWindowBuilder::from_config(app, config)
+        .map_err(|error| format!("Could not configure the main window: {error}"))?;
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(&webview_browser_args());
+    let window = builder
+        .build()
+        .map_err(|error| format!("Could not create the main window: {error}"))?;
+    app.state::<AppState>().telemetry.set_main_visible(true);
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(window)
+}
+
+#[cfg(windows)]
+pub(crate) fn install_show_listener(app: &AppHandle) {
+    use windows::{
+        Win32::{
+            Foundation::{CloseHandle, WAIT_OBJECT_0},
+            System::Threading::{CreateEventW, INFINITE, WaitForSingleObject},
+        },
+        core::PCWSTR,
+    };
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let name: Vec<u16> = format!("Local\\PrivasticaShowMain-{}", std::process::id())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let Ok(handle) = (unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())) })
+        else {
+            return;
+        };
+        loop {
+            let result = unsafe { WaitForSingleObject(handle, INFINITE) };
+            if result != WAIT_OBJECT_0 {
+                break;
+            }
+            if app
+                .try_state::<AppState>()
+                .is_none_or(|state| state.exiting.load(Ordering::SeqCst))
+            {
+                break;
+            }
+            show_main(&app);
+        }
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub(crate) fn install_show_listener(_app: &AppHandle) {}
+
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
-        sync_main_visibility(&window);
+        set_main_visibility(&window, true);
         let _ = window.set_focus();
+    } else {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            let _change = state.desktop_change.lock().await;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                set_main_visibility(&window, true);
+                let _ = window.set_focus();
+                return;
+            }
+            if let Err(error) = create_main(&app) {
+                eprintln!("{error}");
+            }
+        });
     }
 }
 
@@ -99,10 +204,7 @@ fn set_main_visibility(window: &WebviewWindow, visible: bool) {
     {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
-        };
-        use windows::Win32::System::{
-            ProcessStatus::EmptyWorkingSet, Threading::GetCurrentProcess,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_3, ICoreWebView2_19,
         };
         use windows_core::Interface;
 
@@ -111,21 +213,27 @@ fn set_main_visibility(window: &WebviewWindow, visible: bool) {
             if !visible {
                 let _ = controller.SetIsVisible(false);
             }
-            if let Ok(core) = controller
-                .CoreWebView2()
-                .and_then(|core| core.cast::<ICoreWebView2_19>())
-            {
-                let level = if visible {
-                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-                } else {
-                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                };
-                let _ = core.SetMemoryUsageTargetLevel(level);
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                    let level = if visible {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    };
+                    let _ = core19.SetMemoryUsageTargetLevel(level);
+                }
+                if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                    if visible {
+                        let _ = core3.Resume();
+                    } else {
+                        let _ = core3.TrySuspend(None);
+                    }
+                }
             }
             if visible {
                 let _ = controller.SetIsVisible(true);
             } else {
-                let _ = EmptyWorkingSet(GetCurrentProcess());
+                trim_process_working_set();
             }
         });
     }
@@ -140,12 +248,23 @@ pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
         ("main", WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             if state.settings.get().minimize_to_tray_on_close {
-                if window.hide().is_ok()
-                    && let Some(webview) = app.get_webview_window("main")
-                {
-                    set_main_visibility(&webview, false);
-                }
+                state.telemetry.stop_stream("main");
+                state.telemetry.set_main_visible(false);
+                crate::schedule_storage_idle_eviction(app);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    let _change = state.desktop_change.lock().await;
+                    if let Some(webview) = app.get_webview_window("main") {
+                        let _ = webview.destroy();
+                        while app.get_webview_window("main").is_some() {
+                            state.main_destroyed.notified().await;
+                        }
+                    }
+                    trim_process_working_set();
+                });
             } else {
+                state.exiting.store(true, Ordering::SeqCst);
                 app.exit(0);
             }
         }
@@ -265,13 +384,10 @@ fn show_overlay(app: &AppHandle, saved: Option<OverlayPosition>) -> Result<(), S
         .ok_or("The Mini-Overlay window configuration is missing.")?;
     let builder = WebviewWindowBuilder::from_config(app, config)
         .map_err(|error| format!("Could not configure the Mini-Overlay: {error}"))?;
+    // Share the default WebView2 environment with the main window to avoid duplicating
+    // browser/GPU/Network/Storage Chromium processes.
     #[cfg(windows)]
-    let builder = builder.data_directory(
-        app.path()
-            .app_local_data_dir()
-            .map_err(|error| error.to_string())?
-            .join("OverlayWebView2"),
-    );
+    let builder = builder.additional_browser_args(&webview_browser_args());
     let window = builder
         .build()
         .map_err(|error| format!("Could not create the Mini-Overlay: {error}"))?;

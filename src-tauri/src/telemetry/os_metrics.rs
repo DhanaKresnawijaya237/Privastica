@@ -448,7 +448,7 @@ mod windows_metrics {
                     }
                     let name = unsafe { item.szName.as_wide() };
                     let value = unsafe { item.FmtValue.Anonymous.doubleValue };
-                    name.starts_with(&prefix) && name.ends_with(suffix) && value > 0.0
+                    name.starts_with(&prefix) && name.ends_with(suffix) && value >= 5.0
                 })
         }
     }

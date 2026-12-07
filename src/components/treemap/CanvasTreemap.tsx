@@ -515,7 +515,7 @@ export function CanvasTreemap({
 
     const measure = () => {
       const bounds = element.getBoundingClientRect();
-      const nextRatio = Math.min(window.devicePixelRatio || 1, 3);
+      const nextRatio = Math.min(window.devicePixelRatio || 1, 2);
       setSize((prev) =>
         Math.abs(prev.width - bounds.width) < 0.5
         && Math.abs(prev.height - bounds.height) < 0.5

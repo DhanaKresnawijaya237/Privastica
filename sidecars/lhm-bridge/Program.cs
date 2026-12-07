@@ -1,6 +1,8 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Runtime;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -14,8 +16,113 @@ internal static class Program
 
     private readonly record struct SamplingCommand(int? Interval = null, bool? Paused = null, Mode? Mode = null);
 
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    private static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+    [DllImport("dxgi.dll")]
+    private static extern int CreateDXGIFactory1(in Guid riid, out IntPtr factory);
+
+    private static bool HasIntelDiscreteGpu()
+    {
+        var iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); // IDXGIFactory1
+        if (CreateDXGIFactory1(in iid, out var factory) != 0 || factory == IntPtr.Zero)
+            return true; // conservative fallback
+        var descBuf = Marshal.AllocHGlobal(512);
+        try
+        {
+            var vtable = Marshal.ReadIntPtr(factory);
+            var enumAdapters1Ptr = Marshal.ReadIntPtr(vtable, 12 * IntPtr.Size);
+            var enumAdapters1 = Marshal.GetDelegateForFunctionPointer<EnumAdapters1Delegate>(enumAdapters1Ptr);
+            for (uint i = 0; i < 16; i++)
+            {
+                if (enumAdapters1(factory, i, out var adapter) != 0 || adapter == IntPtr.Zero)
+                    break;
+                try
+                {
+                    var aVtable = Marshal.ReadIntPtr(adapter);
+                    var getDesc1Ptr = Marshal.ReadIntPtr(aVtable, 10 * IntPtr.Size);
+                    var getDesc1 = Marshal.GetDelegateForFunctionPointer<GetDesc1RawDelegate>(getDesc1Ptr);
+                    if (getDesc1(adapter, descBuf) == 0)
+                    {
+                        var vendorId = (uint)Marshal.ReadInt32(descBuf, 256);
+                        var dedicatedVram = (ulong)Marshal.ReadInt64(descBuf, 272);
+                        // Intel VendorId 0x8086 with > 256 MiB dedicated VRAM indicates a discrete Intel Arc/dGPU
+                        if (vendorId == 0x8086 && dedicatedVram > 256UL * 1024 * 1024)
+                            return true;
+                    }
+                }
+                finally
+                {
+                    Marshal.Release(adapter);
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(descBuf);
+            Marshal.Release(factory);
+        }
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int EnumAdapters1Delegate(IntPtr factory, uint index, out IntPtr adapter);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetDesc1RawDelegate(IntPtr adapter, IntPtr desc);
+
+    private static void TrimManagedHeap()
+    {
+        try
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+        }
+        catch
+        {
+            // Best-effort managed heap trim.
+        }
+    }
+
+    private static void TrimMemory()
+    {
+        TrimManagedHeap();
+        try
+        {
+            EmptyWorkingSet(GetCurrentProcess());
+        }
+        catch
+        {
+            // Best-effort working-set trim.
+        }
+    }
+
     private static async Task<int> Main(string[] args)
     {
+        if (!HasIntelDiscreteGpu())
+        {
+            // Prevent LibreHardwareMonitorLib's IGCL/LevelZero probe from loading the 90+ MB
+            // Intel shader compiler (igc1464.dll + ze_intel_gpu64.dll) when only integrated
+            // Intel graphics (monitored via WDDM/D3D) are present.
+            NativeLibrary.SetDllImportResolver(typeof(Computer).Assembly, (name, assembly, path) =>
+            {
+                if (name.Contains("ControlLib", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("ze_loader", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new DllNotFoundException($"Skipped {name}: no discrete Intel GPU detected.");
+                }
+                return IntPtr.Zero;
+            });
+        }
         var interval = 1000;
         if (args.Length != 0 &&
             (args.Length != 2 || args[0] != "--interval" || !int.TryParse(args[1], out interval) || interval < 1))
@@ -47,6 +154,8 @@ internal static class Program
             var mode = Mode.Active;
             var paused = false;
             var fullHardwareOpen = false;
+            var trimmedInTray = false;
+            var trimmedAfterStartup = false;
 
             long? lastSample = null;
             var commandPending = commands.Reader.WaitToReadAsync(shutdown.Token).AsTask();
@@ -71,7 +180,22 @@ internal static class Program
                 }
 
                 var tray = mode == Mode.Tray;
-                var period = TimeSpan.FromMilliseconds(tray ? 3000 : interval);
+                var enteredTray = tray && previousMode != Mode.Tray;
+                if (enteredTray)
+                {
+                    if (fullHardwareOpen)
+                    {
+                        EnableSubsystem("CloseStorage", () => computer.IsStorageEnabled = false);
+                        EnableSubsystem("CloseMotherboard", () => computer.IsMotherboardEnabled = false);
+                        EnableSubsystem("CloseController", () => computer.IsControllerEnabled = false);
+                        EnableSubsystem("CloseMemory", () => computer.IsMemoryEnabled = false);
+                        fullHardwareOpen = false;
+                        visitor.ClearCachedNonTray();
+                    }
+                    TrimMemory();
+                }
+
+                var period = TimeSpan.FromMilliseconds(tray ? 4000 : interval);
                 // Publish immediately on startup, when an active consumer appears, or when polling resumes.
                 if (lastSample is { } previousSample && !wasPaused && (tray || previousMode == mode))
                 {
@@ -89,6 +213,10 @@ internal static class Program
                 shutdown.Token.ThrowIfCancellationRequested();
                 lastSample = Stopwatch.GetTimestamp();
 
+                if (!tray)
+                {
+                    trimmedInTray = false;
+                }
                 if (!tray && !fullHardwareOpen)
                 {
                     EnableSubsystem("Memory", () => computer.IsMemoryEnabled = true);
@@ -105,6 +233,16 @@ internal static class Program
                 output.Flush();
                 buffer.ResetWrittenCount();
                 json.Reset(buffer);
+                if (tray && !trimmedInTray)
+                {
+                    TrimMemory();
+                    trimmedInTray = true;
+                }
+                else if (!tray && !trimmedAfterStartup)
+                {
+                    TrimManagedHeap();
+                    trimmedAfterStartup = true;
+                }
             }
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
@@ -287,6 +425,15 @@ internal sealed class UpdateVisitor : IVisitor
     public List<SensorReading> Sensors { get; } = [];
     public List<SensorReading> StorageSensors { get; } = [];
     public List<SmartDrive> SmartDrives { get; } = [];
+
+    public void ClearCachedNonTray()
+    {
+        StorageSensors.Clear();
+        StorageSensors.TrimExcess();
+        SmartDrives.Clear();
+        SmartDrives.TrimExcess();
+        lastStorageSample = null;
+    }
 
     public void Sample(IComputer computer, bool trayMode)
     {

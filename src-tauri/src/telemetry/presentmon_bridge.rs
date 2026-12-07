@@ -108,7 +108,8 @@ pub(crate) fn start(
                     _ = changed => continue,
                     _ = tokio::time::sleep(CHECK_INTERVAL) => {}
                 }
-                let foreground = foreground_window();
+                let own_pid = std::process::id();
+                let foreground = foreground_window().filter(|(_, pid)| *pid != own_pid);
                 let pid = foreground.map(|(_, pid)| pid);
                 let busy = telemetry.gpu_is_busy();
                 let app_rendering = foreground.is_some_and(|(window, pid)| {

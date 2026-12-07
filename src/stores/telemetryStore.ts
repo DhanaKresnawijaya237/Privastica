@@ -112,7 +112,9 @@ function append(frame: TelemetryFrame) {
   for (const adapter of frame.network) {
     rx += adapter.rxBytesPerSec;
     tx += adapter.txBytesPerSec;
-    networkHistory.write(adapter.interfaceName, adapter, sampleCount, index);
+    if (adapter.isUp || adapter.rxBytesPerSec > 0 || adapter.txBytesPerSec > 0) {
+      networkHistory.write(adapter.interfaceName, adapter, sampleCount, index);
+    }
   }
   for (const gpu of frame.gpus) gpuHistory.write(gpu.id, gpu, sampleCount, index);
   if (trackSensorHistory) {

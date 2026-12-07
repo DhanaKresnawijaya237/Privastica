@@ -281,7 +281,24 @@ export const useStorageStore = create<StorageState>((set, get) => ({
       });
     } catch (error) {
       if (request !== subtreeRequestToken || get().selectedDrive !== drive) return;
-      set({ loadingSubtree: false, viewError: String(error) });
+      const message = String(error);
+      if (message.includes("Scan this drive first")) {
+        set((prev) => {
+          const nextScanned = { ...prev.scannedDrives };
+          delete nextScanned[drive];
+          return {
+            scannedDrives: nextScanned,
+            scanStatus: "idle",
+            subtree: null,
+            breadcrumb: [],
+            bloatSummary: null,
+            loadingSubtree: false,
+            viewError: "",
+          };
+        });
+        return;
+      }
+      set({ loadingSubtree: false, viewError: message });
     }
   },
 

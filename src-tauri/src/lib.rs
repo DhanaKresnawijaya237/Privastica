@@ -4,7 +4,11 @@ mod settings;
 pub mod storage;
 pub mod telemetry;
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use std::time::Duration;
 
 use contracts::{
     BloatSummary, StaticSystemInfo, StorageFilterPreset, StorageGroupBy, StorageScanEvent,
@@ -22,16 +26,41 @@ use telemetry::{LhmSnapshotStore, PresentMonSnapshotStore, Telemetry};
 #[cfg(windows)]
 use telemetry::{lhm_bridge, presentmon_bridge};
 
+const STORAGE_IDLE_EVICT_SECS: u64 = 120;
+
 struct AppState {
     telemetry: Telemetry,
     storage: Arc<Storage>,
     settings: SettingsStore,
     desktop_change: tokio::sync::Mutex<()>,
+    main_destroyed: tokio::sync::Notify,
     overlay_destroyed: tokio::sync::Notify,
+    exiting: AtomicBool,
+    storage_evict_gen: AtomicU64,
     #[cfg(windows)]
     job: Arc<lhm_bridge::KillOnCloseJob>,
     #[cfg(windows)]
     presentmon: Option<presentmon_bridge::PresentMonCapture>,
+}
+
+pub(crate) fn schedule_storage_idle_eviction(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let generation = state.storage_evict_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(STORAGE_IDLE_EVICT_SECS)).await;
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        if state.storage_evict_gen.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if !state.storage.has_active_scan() && state.storage.evict_all_idle() > 0 {
+            desktop::trim_process_working_set();
+        }
+    });
 }
 
 impl AppState {
@@ -83,8 +112,14 @@ fn set_telemetry_interval(state: State<'_, AppState>, interval_ms: u64) -> Resul
 }
 
 #[tauri::command]
-fn set_active_view(state: State<'_, AppState>, route: String) {
+fn set_active_view(app: AppHandle, state: State<'_, AppState>, route: String) {
+    let is_storage = route == "storage";
     state.telemetry.set_active_view(route);
+    if is_storage {
+        state.storage_evict_gen.fetch_add(1, Ordering::SeqCst);
+    } else {
+        schedule_storage_idle_eviction(&app);
+    }
 }
 
 #[tauri::command]
@@ -252,6 +287,7 @@ fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
         (result.0 as isize, GetLastError())
     };
     if result > 32 {
+        app.state::<AppState>().exiting.store(true, Ordering::SeqCst);
         app.exit(0);
         Ok(())
     } else if error == ERROR_CANCELLED {
@@ -282,9 +318,7 @@ pub fn run() {
                 app.autolaunch().is_enabled().ok(),
             );
             let initial = settings.get();
-            let main_visible = app.get_webview_window("main").is_some_and(|window| {
-                window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
-            });
+            let main_visible = true;
             #[cfg(windows)]
             let job = Arc::new(lhm_bridge::KillOnCloseJob::new()?);
             #[cfg(windows)]
@@ -315,11 +349,16 @@ pub fn run() {
                 storage: Arc::new(Storage::default()),
                 settings,
                 desktop_change: tokio::sync::Mutex::new(()),
+                main_destroyed: tokio::sync::Notify::new(),
                 overlay_destroyed: tokio::sync::Notify::new(),
+                exiting: AtomicBool::new(false),
+                storage_evict_gen: AtomicU64::new(0),
                 #[cfg(windows)]
                 job,
             });
             desktop::install_tray(app.handle())?;
+            desktop::install_show_listener(app.handle());
+            desktop::create_main(app.handle()).map_err(std::io::Error::other)?;
             app.state::<AppState>()
                 .telemetry
                 .start_background(app.handle().clone());
@@ -358,7 +397,23 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Privastica")
         .run(|app, event| match event {
+            RunEvent::ExitRequested { api, .. } => {
+                if !app.state::<AppState>().exiting.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
             RunEvent::Exit => app.state::<AppState>().shutdown(),
+            RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if label == "main" => {
+                let state = app.state::<AppState>();
+                state.telemetry.stop_stream("main");
+                state.telemetry.set_main_visible(false);
+                state.main_destroyed.notify_one();
+                desktop::trim_process_working_set();
+            }
             RunEvent::WindowEvent {
                 label,
                 event: tauri::WindowEvent::Destroyed,
@@ -367,6 +422,7 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 state.telemetry.set_overlay_visible(false);
                 state.overlay_destroyed.notify_one();
+                desktop::trim_process_working_set();
             }
             _ => {}
         });

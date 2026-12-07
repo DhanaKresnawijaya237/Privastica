@@ -252,6 +252,19 @@ impl Storage {
         Ok(())
     }
 
+    pub fn has_active_scan(&self) -> bool {
+        !self.active.lock().unwrap().is_empty()
+    }
+
+    pub fn evict_all_idle(&self) -> usize {
+        let active = self.active.lock().unwrap();
+        let mut indexes = self.indexes.write().unwrap();
+        let before = indexes.len();
+        indexes.retain(|drive, _| active.contains_key(drive));
+        indexes.shrink_to_fit();
+        before.saturating_sub(indexes.len())
+    }
+
     pub fn get_storage_subtree(
         &self,
         drive: &str,
@@ -356,6 +369,24 @@ mod tests {
         storage.evict_drive_index("c:").unwrap();
         assert!(check_cancel(&cancel).is_err());
         assert!(storage.get_bloat_summary("C").is_err());
+    }
+
+    #[test]
+    fn idle_eviction_clears_inactive_indexes_and_preserves_active_scans() {
+        let storage = Storage::default();
+        storage.indexes.write().unwrap().insert(
+            "C:\\".into(),
+            StorageIndex::new(Path::new("C:\\"), 0, IDENTITY),
+        );
+        storage.indexes.write().unwrap().insert(
+            "D:\\".into(),
+            StorageIndex::new(Path::new("D:\\"), 0, IDENTITY),
+        );
+        let _active_d = storage.begin("D:\\").unwrap();
+        assert!(storage.has_active_scan());
+        assert_eq!(storage.evict_all_idle(), 1);
+        assert!(storage.get_bloat_summary("C").is_err());
+        assert!(storage.get_bloat_summary("D").is_ok());
     }
 
     #[test]
