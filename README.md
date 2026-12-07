@@ -58,3 +58,16 @@ pnpm build
 ## Building the installer
 
 Build the LibreHardwareMonitor sidecar and stage PresentMon as described above. Use a live build with `$env:VITE_USE_MOCK='false'` and run `pnpm tauri build`. The build stages the required x64 Visual C++ Redistributable DLLs from Visual Studio for app-local installation. The x64 NSIS installer is written to `target/release/bundle/nsis/`.
+
+## Installing from Releases
+
+Download the latest `Privastica_*_x64-setup.exe` from [GitHub Releases](https://github.com/DhanaKresnawijaya237/Privastica/releases). Because the installer is not yet Authenticode-signed, Windows SmartScreen may show a warning on first run (**More info → Run anyway**).
+
+## License & Third-Party Notices
+
+Privastica is licensed under the [MIT License](LICENSE).
+
+Release builds bundle the following third-party components:
+- **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)** — Mozilla Public License 2.0 (MPL-2.0). Source modifications for PawnIO-only RAM SPD access are provided in [`sidecars/lhm-bridge/ramspd-pawnio.patch`](sidecars/lhm-bridge/ramspd-pawnio.patch).
+- **[Intel PresentMon](https://github.com/GameTechDev/PresentMon)** — MIT License.
+- **[PawnIO](https://pawnio.eu/)** (optional, installed separately) — used for elevated hardware sensor access without `WinRing0`.
