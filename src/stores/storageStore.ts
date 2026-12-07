@@ -54,6 +54,7 @@ interface StorageState {
   inspectorWidth: number;
   inspectorCollapsed: boolean;
   driveStripExpanded: boolean | null;
+  filtersExpanded: boolean;
 
   selectDrive: (drive: string) => void;
   startDriveScan: (drive: string, forceFull?: boolean) => void;
@@ -82,6 +83,7 @@ interface StorageState {
   setInspectorWidth: (width: number) => void;
   toggleInspectorCollapsed: () => void;
   setDriveStripExpanded: (expanded: boolean | null) => void;
+  toggleFiltersExpanded: () => void;
   setViewError: (error: string) => void;
 }
 
@@ -129,6 +131,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
   inspectorWidth: 310,
   inspectorCollapsed: false,
   driveStripExpanded: null,
+  filtersExpanded: true,
 
   selectDrive: (drive) => {
     const state = get();
@@ -424,6 +427,8 @@ export const useStorageStore = create<StorageState>((set, get) => ({
   toggleInspectorCollapsed: () => set((state) => ({ inspectorCollapsed: !state.inspectorCollapsed })),
 
   setDriveStripExpanded: (driveStripExpanded) => set({ driveStripExpanded }),
+
+  toggleFiltersExpanded: () => set((state) => ({ filtersExpanded: !state.filtersExpanded })),
 
   setViewError: (viewError) => set({ viewError }),
 }));
