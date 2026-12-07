@@ -1,20 +1,21 @@
-import { useMemo, useState } from "react";
-import { PinOff } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, GripVertical, PinOff } from "lucide-react";
 import { MetricBar } from "../components/charts/MetricBar";
 import { UPlotSparkline, type ChartSeries } from "../components/charts/UPlotSparkline";
 import { MetricCard } from "../components/layout/MetricCard";
 import { TelemetryValue } from "../components/layout/TelemetryValue";
 import type { FpsMetrics } from "../contracts/fps";
-import type { GpuMetrics } from "../contracts/telemetry";
+import type { OverviewRow } from "../contracts/settings";
 import {
   HISTORY_CAPACITY, memoryUsedPct, useCpuTelemetry, useDiskTelemetry, useFpsTelemetry,
   useGpuList, useMemoryTelemetry, useNetworkTelemetry, useSensorsList, useStaticSystemInfo,
 } from "../stores/telemetryStore";
-import { useUiStore, type Route } from "../stores/uiStore";
+import { normalizeOverviewRowOrder, useUiStore, type Route } from "../stores/uiStore";
 import {
   formatBinaryMb, formatBitrate, formatByteRate, formatClock, formatCount,
   formatPower, formatStorageBytes, formatTemp,
 } from "../utils/format";
+import { resolveSelectedGpu, shortGpuLabel } from "../utils/gpu";
 import { MemoryAllocation } from "./MemoryPage";
 
 const cpuSeries: readonly ChartSeries[] = [{ metric: "cpuUsagePct", label: "CPU utilization" }];
@@ -50,7 +51,7 @@ function CpuCard() {
   return (
     <MetricCard title="CPU" subtitle={system?.cpuModel ?? "Waiting for system information"} className="span-6"
       status={cpu ? "Live" : undefined} value={<TelemetryValue value={cpu?.totalUsagePct} />} unit={cpu ? "%" : undefined}
-      onClick={() => open("cpu-gpu")} secondary={
+      onClick={() => open("cpu")} secondary={
         <>
           <SubMetric label="Clock" value={cpu?.clockMhz} formatter={(v) => formatClock(v, 2)} />
           <SubMetric label="Package" value={cpu?.packageTempC} formatter={(v) => formatTemp(v, 1)} color="var(--emerald)" unavailable={sensorUnavailable} />
@@ -69,35 +70,11 @@ function CpuCard() {
   );
 }
 
-const DISCRETE_NVIDIA_RE = /nvidia|geforce|rtx|gtx|quadro/i;
-const DISCRETE_AMD_RE = /amd|radeon/i;
-const INTEGRATED_RE = /intel|uhd|iris|microsoft basic/i;
-
-function pickDefaultGpu(gpus: readonly GpuMetrics[]): GpuMetrics | undefined {
-  if (!gpus.length) return undefined;
-  return (
-    gpus.find((gpu) => DISCRETE_NVIDIA_RE.test(gpu.name))
-    ?? gpus.find((gpu) => DISCRETE_AMD_RE.test(gpu.name) && !INTEGRATED_RE.test(gpu.name))
-    ?? gpus.find((gpu) => !INTEGRATED_RE.test(gpu.name))
-    ?? gpus[0]
-  );
-}
-
-function shortGpuLabel(name: string): string {
-  const cleaned = name
-    .replace(/\((?:r|tm|c)\)/gi, "")
-    .replace(/\b(?:NVIDIA|GeForce|AMD|Intel|Laptop\s+GPU|Graphics|Series|Adapter|Controller)\b/gi, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  const label = cleaned || name.trim();
-  return label.length > 16 ? `${label.slice(0, 15).trimEnd()}…` : label;
-}
-
 function GraphicsCard() {
   const gpus = useGpuList();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const defaultGpu = useMemo(() => pickDefaultGpu(gpus), [gpus]);
-  const gpu = (selectedId ? gpus.find((item) => item.id === selectedId) : undefined) ?? defaultGpu;
+  const selectedGpuId = useUiStore((state) => state.selectedGpuId);
+  const setSelectedGpuId = useUiStore((state) => state.setSelectedGpuId);
+  const gpu = useMemo(() => resolveSelectedGpu(gpus, selectedGpuId), [gpus, selectedGpuId]);
 
   const series = useMemo<readonly ChartSeries[]>(
     () => (gpu ? [{ metric: ["gpu", gpu.id, "usagePct"], label: "GPU utilization", color: "var(--emerald)" }] : []),
@@ -115,7 +92,7 @@ function GraphicsCard() {
           title={item.name}
           onClick={(e) => {
             e.stopPropagation();
-            setSelectedId(item.id);
+            setSelectedGpuId(item.id);
           }}
         >
           {shortGpuLabel(item.name)}
@@ -134,7 +111,7 @@ function GraphicsCard() {
       headerAction={switcher}
       value={<TelemetryValue value={gpu?.usagePct} />}
       unit={gpu ? "%" : undefined}
-      onClick={() => open("cpu-gpu")}
+      onClick={() => open("gpu")}
       secondary={
         <>
           <SubMetric label="VRAM" value={gpu?.vramUsedMb} formatter={(v) => formatBinaryMb(v, 1)} />
@@ -375,6 +352,126 @@ function PinnedSensors() {
   );
 }
 
+const ROW_LABELS: Record<OverviewRow, string> = {
+  processors: "CPU & Graphics",
+  system: "Memory, Storage & Display",
+  network: "Network",
+};
+
+function renderOverviewRow(row: OverviewRow): ReactNode {
+  switch (row) {
+    case "processors":
+      return (
+        <>
+          <CpuCard />
+          <GraphicsCard />
+        </>
+      );
+    case "system":
+      return (
+        <>
+          <MemoryCard />
+          <StorageCard />
+          <DisplayCard />
+        </>
+      );
+    case "network":
+      return <NetworkCard />;
+  }
+}
+
 export default function OverviewPage() {
-  return <><PinnedSensors /><CpuCard /><GraphicsCard /><MemoryCard /><StorageCard /><DisplayCard /><NetworkCard /></>;
+  const storedOrder = useUiStore((state) => state.overviewRowOrder);
+  const setOverviewRowOrder = useUiStore((state) => state.setOverviewRowOrder);
+  const rowOrder = useMemo(() => normalizeOverviewRowOrder(storedOrder), [storedOrder]);
+  const [draggingRow, setDraggingRow] = useState<OverviewRow | null>(null);
+  const [dropTarget, setDropTarget] = useState<OverviewRow | null>(null);
+
+  function moveRow(fromIndex: number, toIndex: number) {
+    if (fromIndex === toIndex || toIndex < 0 || toIndex >= rowOrder.length) return;
+    const next = [...rowOrder];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    setOverviewRowOrder(next);
+  }
+
+  return (
+    <>
+      <PinnedSensors />
+      {rowOrder.map((row, index) => {
+        const isDragging = draggingRow === row;
+        const isDropTarget = dropTarget === row && draggingRow !== null && draggingRow !== row;
+        return (
+          <div
+            key={row}
+            className={`overview-row span-12${isDragging ? " overview-row-dragging" : ""}${isDropTarget ? " overview-row-drop" : ""}`}
+            onDragOver={(event) => {
+              if (!draggingRow || draggingRow === row) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "move";
+              if (dropTarget !== row) setDropTarget(row);
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null) && dropTarget === row) {
+                setDropTarget(null);
+              }
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (draggingRow && draggingRow !== row) {
+                const fromIndex = rowOrder.indexOf(draggingRow);
+                const toIndex = rowOrder.indexOf(row);
+                if (fromIndex >= 0 && toIndex >= 0) moveRow(fromIndex, toIndex);
+              }
+              setDraggingRow(null);
+              setDropTarget(null);
+            }}
+          >
+            <div className="overview-row-controls" aria-label={`Reorder ${ROW_LABELS[row]} row`}>
+              <span
+                className="overview-drag-handle"
+                draggable
+                title={`Drag to reorder ${ROW_LABELS[row]}`}
+                onDragStart={(event) => {
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData("text/plain", row);
+                  setDraggingRow(row);
+                }}
+                onDragEnd={() => {
+                  setDraggingRow(null);
+                  setDropTarget(null);
+                }}
+              >
+                <GripVertical size={13} aria-hidden="true" />
+                <span>{ROW_LABELS[row]}</span>
+              </span>
+              <button
+                type="button"
+                className="overview-move-btn"
+                disabled={index === 0}
+                aria-label={`Move ${ROW_LABELS[row]} row up`}
+                title="Move row up"
+                onClick={() => moveRow(index, index - 1)}
+              >
+                <ArrowUp size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="overview-move-btn"
+                disabled={index === rowOrder.length - 1}
+                aria-label={`Move ${ROW_LABELS[row]} row down`}
+                title="Move row down"
+                onClick={() => moveRow(index, index + 1)}
+              >
+                <ArrowDown size={12} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="overview-row-grid">
+              {renderOverviewRow(row)}
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
 }

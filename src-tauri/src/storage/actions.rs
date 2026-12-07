@@ -378,7 +378,14 @@ mod platform {
                 }
             },
         )?;
-        index.subtree(index.root_id + parent, ViewOptions::default())
+        index.meta.scanned_at_unix = crate::storage::now_unix();
+        let response = index.subtree(index.root_id + parent, ViewOptions::default());
+        drop(indexes);
+        drop(active);
+        if response.is_ok() {
+            storage.persist_drive(&drive);
+        }
+        response
     }
 
     pub(in crate::storage) fn rescan_folder(
@@ -408,7 +415,13 @@ mod platform {
         check_cancel(cancel)?;
         let index = indexes.get_mut(drive).ok_or("Scan this drive first.")?;
         index.replace_folder(index.slot(node_id)?, &fresh)?;
-        index.subtree(node_id, ViewOptions::default())
+        index.meta.scanned_at_unix = crate::storage::now_unix();
+        let response = index.subtree(node_id, ViewOptions::default());
+        drop(indexes);
+        if response.is_ok() {
+            storage.persist_drive(drive);
+        }
+        response
     }
 }
 

@@ -49,6 +49,7 @@ export default function StoragePage() {
     scanProgress,
     scanError,
     scannedDrives,
+    cachedDrives,
     subtree,
     breadcrumb,
     bloatSummary,
@@ -67,7 +68,10 @@ export default function StoragePage() {
     inspectorWidth,
     inspectorCollapsed,
     driveStripExpanded,
+    filtersExpanded,
     selectDrive,
+    refreshCachedDrives,
+    restoreCachedDrive,
     startDriveScan,
     stopDriveScan,
     loadSubtree,
@@ -90,6 +94,7 @@ export default function StoragePage() {
     setInspectorWidth,
     toggleInspectorCollapsed,
     setDriveStripExpanded,
+    toggleFiltersExpanded,
     setViewError,
   } = useStorageStore();
 
@@ -136,13 +141,37 @@ export default function StoragePage() {
     setSmallGroupItems(null);
   }, [subtree?.rootId, groupBy, filterPreset]);
 
-  // Auto-select first valid drive if none selected
+  // Discover saved on-disk scan caches on mount
   useEffect(() => {
+    void refreshCachedDrives();
+  }, [refreshCachedDrives]);
+
+  // Auto-select first valid drive (or first saved cached drive while WMI inventory loads)
+  useEffect(() => {
+    if (selectedDrive) return;
     const validDrives = drives.filter((d) => Boolean(d.mountPoint?.trim()) && d.totalBytes > 0);
-    if (!selectedDrive && validDrives[0]) {
+    if (validDrives[0]) {
       selectDrive(validDrives[0].mountPoint);
+      return;
     }
-  }, [drives, selectDrive, selectedDrive]);
+    const cachedKeys = Object.keys(cachedDrives);
+    if (cachedKeys[0]) {
+      selectDrive(cachedKeys[0]);
+    }
+  }, [drives, cachedDrives, selectDrive, selectedDrive]);
+
+  // Auto-restore saved cache for selected drive when idle
+  useEffect(() => {
+    if (!selectedDrive || activeScanDrive === selectedDrive || subtree || loadingSubtree || scanStatus !== "idle") {
+      return;
+    }
+    const key = selectedDrive.trim().match(/^([a-zA-Z])/)
+      ? `${selectedDrive.trim()[0].toUpperCase()}:\\`
+      : selectedDrive;
+    if (cachedDrives[selectedDrive] || cachedDrives[key]) {
+      void restoreCachedDrive(selectedDrive);
+    }
+  }, [selectedDrive, activeScanDrive, subtree, loadingSubtree, scanStatus, cachedDrives, restoreCachedDrive]);
 
   const nodes = useMemo(() => new Map(subtree?.nodes.map((node) => [node.id, node])), [subtree]);
   const root = subtree ? nodes.get(subtree.rootId) : undefined;
@@ -197,7 +226,6 @@ export default function StoragePage() {
     const set = new Set<number>();
 
     if (subtree) {
-      // Always match visible nodes directly by name (essential for Group-By synthetic buckets)
       for (const n of subtree.nodes) {
         if (n.id !== subtree.rootId && n.name.toLowerCase().includes(trimmed)) {
           set.add(n.id);
@@ -231,7 +259,6 @@ export default function StoragePage() {
       }
     }
 
-    // Highlight relevant buckets in Group-By modes when search hits exist
     if (subtree && groupBy !== "folders" && searchHits.length > 0) {
       for (const n of subtree.nodes) {
         if (n.id === subtree.rootId) continue;
@@ -253,7 +280,6 @@ export default function StoragePage() {
       return;
     }
     if (smallGroupItems?.id === selectedNode.id) return;
-    // If its children are already loaded in the current subtree, use them directly
     const existing = childrenOf(selectedNode, nodes);
     if (existing.length > 0) {
       setSmallGroupItems({ id: selectedNode.id, items: existing });
@@ -490,6 +516,13 @@ export default function StoragePage() {
     : !driveStripExpanded;
 
   const normalizedQuery = query.trim().toLowerCase();
+  const activeFilterCount =
+    (categoryFilter !== null ? 1 : 0)
+    + (groupBy !== "folders" ? 1 : 0)
+    + (filterPreset !== "all" ? 1 : 0)
+    + (normalizedQuery.length > 0 ? 1 : 0)
+    + (excludedIds.length > 0 ? 1 : 0)
+    + (customLayoutTarget !== null ? 1 : 0);
 
   return (
     <div className="storage-workspace span-12">
@@ -497,6 +530,7 @@ export default function StoragePage() {
         drives={drives}
         selectedDrive={selectedDrive}
         scannedDrives={scannedDrives}
+        cachedDrives={cachedDrives}
         activeScanDrive={activeScanDrive}
         scanStatus={scanStatus}
         scanProgress={scanProgress}
@@ -535,6 +569,8 @@ export default function StoragePage() {
               depthMode={depthMode}
               viewMode={viewMode}
               inspectorCollapsed={inspectorCollapsed}
+              filtersExpanded={filtersExpanded}
+              activeFilterCount={activeFilterCount}
               excludedCount={excludedIds.length}
               hasCustomLayout={customLayoutTarget !== null}
               query={query}
@@ -549,22 +585,25 @@ export default function StoragePage() {
               onDepthMode={setDepthMode}
               onViewMode={setViewMode}
               onToggleInspector={toggleInspectorCollapsed}
+              onToggleFilters={toggleFiltersExpanded}
               onClearExcluded={clearExcluded}
               onResetLayout={resetCustomLayout}
               onQuery={setQuery}
               onJumpToHit={handleJumpToHit}
             />
 
-            <BloatRadarStrip
-              summary={bloatSummary}
-              activePreset={filterPreset}
-              disabled={busy}
-              onSelectPreset={(preset) => {
-                setFilterPreset(preset);
-                setNotice("");
-              }}
-              onSelectTopItems={handleSelectBloatVisible}
-            />
+            {filtersExpanded && (
+              <BloatRadarStrip
+                summary={bloatSummary}
+                activePreset={filterPreset}
+                disabled={busy}
+                onSelectPreset={(preset) => {
+                  setFilterPreset(preset);
+                  setNotice("");
+                }}
+                onSelectTopItems={handleSelectBloatVisible}
+              />
+            )}
 
             <div
               ref={mainContentRef}

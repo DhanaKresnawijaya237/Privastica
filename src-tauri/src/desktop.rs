@@ -442,7 +442,18 @@ fn show_overlay(app: &AppHandle, saved: Option<OverlayPosition>) -> Result<(), S
     Ok(())
 }
 
-fn active_gpu(frame: &TelemetryFrame) -> Option<&GpuMetrics> {
+fn preferred_gpu_id(app: &AppHandle) -> Option<String> {
+    app.try_state::<AppState>()
+        .and_then(|state| state.settings.get().selected_gpu_id)
+}
+
+fn active_gpu<'a>(
+    frame: &'a TelemetryFrame,
+    preferred_id: Option<&str>,
+) -> Option<&'a GpuMetrics> {
+    if let Some(gpu) = preferred_id.and_then(|id| frame.gpus.iter().find(|gpu| gpu.id == id)) {
+        return Some(gpu);
+    }
     let priority = |gpu: &GpuMetrics| {
         let preferred_vendor =
             gpu.id.starts_with("/gpu-nvidia/") || gpu.id.starts_with("/gpu-amd/");
@@ -520,8 +531,9 @@ pub(crate) fn publish_tooltip(app: &AppHandle, frame: &TelemetryFrame) {
             Some(temp) => format!("{usage:.0}% ({temp:.0}°C)"),
             None => format!("{usage:.0}%"),
         };
+        let preferred = preferred_gpu_id(app);
         let cpu = summary(frame.cpu.total_usage_pct, frame.cpu.package_temp_c);
-        let gpu = active_gpu(frame)
+        let gpu = active_gpu(frame, preferred.as_deref())
             .map_or_else(|| "—".to_string(), |gpu| summary(gpu.usage_pct, gpu.temp_c));
         let _ = tray.set_tooltip(Some(format!(
             "Privastica — CPU {cpu} | GPU {gpu} | RAM {:.0}%",
@@ -549,7 +561,8 @@ struct OverlayTelemetry {
 }
 
 pub(crate) fn publish_overlay(app: &AppHandle, frame: &TelemetryFrame) {
-    let gpu = active_gpu(frame);
+    let preferred = preferred_gpu_id(app);
+    let gpu = active_gpu(frame, preferred.as_deref());
     let (rx, tx) = active_adapter(&frame.network).map_or((0, 0), |adapter| {
         (adapter.rx_bytes_per_sec, adapter.tx_bytes_per_sec)
     });

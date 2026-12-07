@@ -1,6 +1,8 @@
 import {
   ArrowUp,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Columns2,
   EyeOff,
   File,
@@ -12,6 +14,7 @@ import {
   PanelRightOpen,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -34,6 +37,8 @@ interface Props {
   depthMode: DepthMode;
   viewMode: ViewMode;
   inspectorCollapsed: boolean;
+  filtersExpanded: boolean;
+  activeFilterCount: number;
   excludedCount: number;
   hasCustomLayout?: boolean;
   query: string;
@@ -48,6 +53,7 @@ interface Props {
   onDepthMode: (depth: DepthMode) => void;
   onViewMode: (mode: ViewMode) => void;
   onToggleInspector: () => void;
+  onToggleFilters: () => void;
   onClearExcluded: () => void;
   onResetLayout?: () => void;
   onQuery: (query: string) => void;
@@ -96,6 +102,8 @@ export function BreadcrumbBar({
   depthMode,
   viewMode,
   inspectorCollapsed,
+  filtersExpanded,
+  activeFilterCount,
   excludedCount,
   hasCustomLayout = false,
   query,
@@ -110,6 +118,7 @@ export function BreadcrumbBar({
   onDepthMode,
   onViewMode,
   onToggleInspector,
+  onToggleFilters,
   onClearExcluded,
   onResetLayout,
   onQuery,
@@ -125,7 +134,7 @@ export function BreadcrumbBar({
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
   const overflowMenuRef = useRef<HTMLDivElement>(null);
 
-  const showDropdown = dropdownOpen && query.trim().length > 0;
+  const showDropdown = filtersExpanded && dropdownOpen && query.trim().length > 0;
   const collapseMiddle = trail.length > 5;
   const collapsedAncestors = collapseMiddle ? trail.slice(1, -3) : [];
   const trailingCrumbs = collapseMiddle ? trail.slice(-3) : trail.slice(1);
@@ -151,6 +160,10 @@ export function BreadcrumbBar({
     if (!overflowOpen) return;
     repositionOverflow();
   }, [overflowOpen, trail.length, repositionOverflow]);
+
+  useEffect(() => {
+    if (!filtersExpanded) setDropdownOpen(false);
+  }, [filtersExpanded]);
 
   useEffect(() => {
     if (!showDropdown && !overflowOpen) return;
@@ -219,170 +232,85 @@ export function BreadcrumbBar({
 
   return (
     <div className="shrink-0 space-y-2 bg-[var(--bg-card)] px-3 py-2">
-      {/* Row 1: Dedicated Full-Width Path Bar */}
-      <nav aria-label="Storage path" className="flex min-w-0 items-center gap-1.5">
-        <button
-          type="button"
-          aria-label="Up one folder"
-          title="Up one folder (Backspace)"
-          className="grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--bg-inset)] text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
-          disabled={disabled || trail.length < 2}
-          onClick={onUp}
-        >
-          <ArrowUp size={14} aria-hidden="true" />
-        </button>
+      {/* Row 1: Dedicated Full-Width Path Bar + Filters Latch + Inspector Toggle */}
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <nav aria-label="Storage path" className="flex min-w-0 flex-1 items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Up one folder"
+            title="Up one folder (Backspace)"
+            className="grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--bg-inset)] text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
+            disabled={disabled || trail.length < 2}
+            onClick={onUp}
+          >
+            <ArrowUp size={14} aria-hidden="true" />
+          </button>
 
-        <ol className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden">
-          {rootCrumb && (
-            <li key={rootCrumb.id} className="flex shrink-0 items-center gap-0.5">
-              {renderCrumb(rootCrumb, trail.length === 1, true)}
-            </li>
-          )}
-
-          {collapseMiddle && (
-            <li className="flex shrink-0 items-center gap-0.5">
-              <ChevronRight size={12} className="shrink-0 text-muted" aria-hidden="true" />
-              <button
-                ref={overflowBtnRef}
-                type="button"
-                disabled={disabled}
-                aria-expanded={overflowOpen}
-                aria-haspopup="menu"
-                aria-label={`Show ${collapsedAncestors.length} parent folders`}
-                title={collapsedAncestors.map((c) => c.name).join(" › ")}
-                onClick={() => setOverflowOpen((prev) => !prev)}
-                className="flex h-7 shrink-0 cursor-pointer items-center rounded-md px-1.5 text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
-              >
-                <MoreHorizontal size={14} aria-hidden="true" />
-              </button>
-            </li>
-          )}
-
-          {trailingCrumbs.map((crumb, index) => {
-            const isCurrent = index === trailingCrumbs.length - 1;
-            return (
-              <li
-                key={crumb.id}
-                className={`flex items-center gap-0.5 ${isCurrent ? "min-w-[84px] shrink" : "min-w-[68px] shrink"}`}
-              >
-                <ChevronRight size={12} className="shrink-0 text-muted" aria-hidden="true" />
-                {renderCrumb(crumb, isCurrent)}
+          <ol className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden">
+            {rootCrumb && (
+              <li key={rootCrumb.id} className="flex shrink-0 items-center gap-0.5">
+                {renderCrumb(rootCrumb, trail.length === 1, true)}
               </li>
-            );
-          })}
-        </ol>
-      </nav>
+            )}
 
-      {/* Row 2: Dedicated Full-Width Controls Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* View Mode Switcher */}
-          <div className="storage-segmented h-7.5" role="group" aria-label="Workspace view mode">
-            <button
-              type="button"
-              aria-pressed={viewMode === "treemap"}
-              title="Treemap view"
-              onClick={() => onViewMode("treemap")}
-            >
-              <LayoutGrid size={12} aria-hidden="true" />
-              <span>Treemap</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={viewMode === "list"}
-              title="Ranked list view"
-              onClick={() => onViewMode("list")}
-            >
-              <List size={12} aria-hidden="true" />
-              <span>List</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={viewMode === "split"}
-              title="Split Treemap + Ranked List"
-              onClick={() => onViewMode("split")}
-            >
-              <Columns2 size={12} aria-hidden="true" />
-              <span>Split</span>
-            </button>
-          </div>
-
-          {/* Group-By Pivot */}
-          <div className="storage-segmented h-7.5" role="group" aria-label="Group storage by">
-            {groupOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                disabled={disabled}
-                aria-pressed={groupBy === opt.id}
-                onClick={() => onGroupBy(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Adaptive Depth (Folders + Treemap/Split only) */}
-          {viewMode !== "list" && groupBy === "folders" && (
-            <div className="storage-segmented h-7.5" role="group" aria-label="Treemap depth" title="Treemap nesting depth">
-              <span className="px-1.5 text-[10.5px] text-[var(--text-caption)]">Depth</span>
-              {depthOptions.map((opt) => (
+            {collapseMiddle && (
+              <li className="flex shrink-0 items-center gap-0.5">
+                <ChevronRight size={12} className="shrink-0 text-muted" aria-hidden="true" />
                 <button
-                  key={String(opt.id)}
+                  ref={overflowBtnRef}
                   type="button"
                   disabled={disabled}
-                  aria-pressed={depthMode === opt.id}
-                  onClick={() => onDepthMode(opt.id)}
+                  aria-expanded={overflowOpen}
+                  aria-haspopup="menu"
+                  aria-label={`Show ${collapsedAncestors.length} parent folders`}
+                  title={collapsedAncestors.map((c) => c.name).join(" › ")}
+                  onClick={() => setOverflowOpen((prev) => !prev)}
+                  className="flex h-7 shrink-0 cursor-pointer items-center rounded-md px-1.5 text-muted transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
                 >
-                  {opt.label}
+                  <MoreHorizontal size={14} aria-hidden="true" />
                 </button>
-              ))}
-            </div>
-          )}
+              </li>
+            )}
 
-          {hasCustomLayout && onResetLayout && viewMode !== "list" && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={onResetLayout}
-              title="Restore default squarified treemap layout"
-              className="storage-hover-zoom inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[rgba(108,184,216,0.14)] px-2.5 text-[11.5px] font-medium text-[var(--sky)] hover:bg-[rgba(108,184,216,0.22)] disabled:cursor-default disabled:opacity-45"
-            >
-              <RotateCcw size={12} aria-hidden="true" />
-              <span>Reset layout</span>
-            </button>
-          )}
-        </div>
-
-        <div className="ml-auto flex items-center gap-1.5">
-          {/* Global Deep Search */}
-          <div ref={searchWrapRef} className="relative">
-            <label className="flex h-7.5 w-44 items-center gap-1.5 rounded-md bg-[var(--bg-inset)] px-2 text-muted transition-all focus-within:w-56 focus-within:bg-[var(--bg-card-hover)] focus-within:shadow-[0_0_0_2px_rgba(108,184,216,0.22)]">
-              <Search size={13} className="shrink-0" aria-hidden="true" />
-              <input
-                aria-label="Search files and folders across drive"
-                placeholder="Search drive…"
-                type="text"
-                value={query}
-                onFocus={() => setDropdownOpen(true)}
-                onChange={(event) => {
-                  onQuery(event.currentTarget.value);
-                  setDropdownOpen(true);
-                }}
-                className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none placeholder:text-muted"
-              />
-              {query && (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => { onQuery(""); setDropdownOpen(false); }}
-                  className="cursor-pointer text-muted hover:text-[var(--text-primary)]"
+            {trailingCrumbs.map((crumb, index) => {
+              const isCurrent = index === trailingCrumbs.length - 1;
+              return (
+                <li
+                  key={crumb.id}
+                  className={`flex items-center gap-0.5 ${isCurrent ? "min-w-[84px] shrink" : "min-w-[68px] shrink"}`}
                 >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </label>
-          </div>
+                  <ChevronRight size={12} className="shrink-0 text-muted" aria-hidden="true" />
+                  {renderCrumb(crumb, isCurrent)}
+                </li>
+              );
+            })}
+          </ol>
+        </nav>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {/* Collapsible Filters & Controls Latch (mirrors DriveStrip latch) */}
+          <button
+            type="button"
+            onClick={onToggleFilters}
+            aria-expanded={filtersExpanded}
+            title={filtersExpanded ? "Collapse filters and controls" : "Expand filters and controls"}
+            className={`storage-hover-zoom flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${
+              !filtersExpanded && activeFilterCount > 0
+                ? "bg-[rgba(108,184,216,0.16)] text-[var(--sky)] hover:bg-[rgba(108,184,216,0.24)]"
+                : "bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <SlidersHorizontal size={12} className="shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Filters</span>
+            {!filtersExpanded && activeFilterCount > 0 && (
+              <span className="num rounded-full bg-[rgba(108,184,216,0.24)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--sky)]">
+                {activeFilterCount}
+              </span>
+            )}
+            {filtersExpanded
+              ? <ChevronUp size={13} className="shrink-0" aria-hidden="true" />
+              : <ChevronDown size={13} className="shrink-0" aria-hidden="true" />}
+          </button>
 
           {/* Inspector Collapse Toggle */}
           <button
@@ -397,40 +325,157 @@ export function BreadcrumbBar({
         </div>
       </div>
 
-      {/* Row 3: Compact Single-Line Scrollable Category Legend + Excluded Chip */}
-      <div
-        className="storage-scroll flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5"
-        role="group"
-        aria-label="Highlight a storage category"
-      >
-        {categoryKeys
-          .filter((key) => (categoryBytes[key] ?? 0) > 0 || key === category)
-          .map((key) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={category === key}
-              onClick={() => onCategory(category === key ? null : key)}
-              className="storage-hover-zoom flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--bg-inset)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[rgba(108,184,216,0.16)] aria-pressed:text-[var(--text-primary)] aria-pressed:shadow-[0_2px_10px_rgba(108,184,216,0.14)]"
-            >
-              <span className="size-2 shrink-0 rounded-xs" style={{ backgroundColor: categories[key].accent }} aria-hidden="true" />
-              <span>{categories[key].label}</span>
-              <span className="num text-[10.5px] text-muted">{formatShare(categoryBytes[key] ?? 0, totalBytes)}</span>
-            </button>
-          ))}
+      {filtersExpanded && (
+        <>
+          {/* Row 2: Dedicated Full-Width Controls Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* View Mode Switcher */}
+              <div className="storage-segmented h-7.5" role="group" aria-label="Workspace view mode">
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "treemap"}
+                  title="Treemap view"
+                  onClick={() => onViewMode("treemap")}
+                >
+                  <LayoutGrid size={12} aria-hidden="true" />
+                  <span>Treemap</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "list"}
+                  title="Ranked list view"
+                  onClick={() => onViewMode("list")}
+                >
+                  <List size={12} aria-hidden="true" />
+                  <span>List</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "split"}
+                  title="Split Treemap + Ranked List"
+                  onClick={() => onViewMode("split")}
+                >
+                  <Columns2 size={12} aria-hidden="true" />
+                  <span>Split</span>
+                </button>
+              </div>
 
-        {excludedCount > 0 && (
-          <button
-            type="button"
-            onClick={onClearExcluded}
-            className="storage-hover-zoom ml-auto inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-[rgba(232,168,76,0.14)] px-2 text-[11px] font-medium text-[var(--amber)] hover:bg-[rgba(232,168,76,0.22)]"
-            title="Restore temporarily hidden folders"
+              {/* Group-By Pivot */}
+              <div className="storage-segmented h-7.5" role="group" aria-label="Group storage by">
+                {groupOptions.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={groupBy === opt.id}
+                    onClick={() => onGroupBy(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Adaptive Depth (Folders + Treemap/Split only) */}
+              {viewMode !== "list" && groupBy === "folders" && (
+                <div className="storage-segmented h-7.5" role="group" aria-label="Treemap depth" title="Treemap nesting depth">
+                  <span className="px-1.5 text-[10.5px] text-[var(--text-caption)]">Depth</span>
+                  {depthOptions.map((opt) => (
+                    <button
+                      key={String(opt.id)}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={depthMode === opt.id}
+                      onClick={() => onDepthMode(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {hasCustomLayout && onResetLayout && viewMode !== "list" && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={onResetLayout}
+                  title="Restore default squarified treemap layout"
+                  className="storage-hover-zoom inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[rgba(108,184,216,0.14)] px-2.5 text-[11.5px] font-medium text-[var(--sky)] hover:bg-[rgba(108,184,216,0.22)] disabled:cursor-default disabled:opacity-45"
+                >
+                  <RotateCcw size={12} aria-hidden="true" />
+                  <span>Reset layout</span>
+                </button>
+              )}
+            </div>
+
+            <div className="ml-auto flex items-center gap-1.5">
+              {/* Global Deep Search */}
+              <div ref={searchWrapRef} className="relative">
+                <label className="flex h-7.5 w-44 items-center gap-1.5 rounded-md bg-[var(--bg-inset)] px-2 text-muted transition-all focus-within:w-56 focus-within:bg-[var(--bg-card-hover)] focus-within:shadow-[0_0_0_2px_rgba(108,184,216,0.22)]">
+                  <Search size={13} className="shrink-0" aria-hidden="true" />
+                  <input
+                    aria-label="Search files and folders across drive"
+                    placeholder="Search drive…"
+                    type="text"
+                    value={query}
+                    onFocus={() => setDropdownOpen(true)}
+                    onChange={(event) => {
+                      onQuery(event.currentTarget.value);
+                      setDropdownOpen(true);
+                    }}
+                    className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none placeholder:text-muted"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={() => { onQuery(""); setDropdownOpen(false); }}
+                      className="cursor-pointer text-muted hover:text-[var(--text-primary)]"
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Row 3: Compact Single-Line Scrollable Category Legend + Excluded Chip */}
+          <div
+            className="storage-scroll flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5"
+            role="group"
+            aria-label="Highlight a storage category"
           >
-            <EyeOff size={11} aria-hidden="true" />
-            <span>{excludedCount} hidden · Reset</span>
-          </button>
-        )}
-      </div>
+            {categoryKeys
+              .filter((key) => (categoryBytes[key] ?? 0) > 0 || key === category)
+              .map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={category === key}
+                  onClick={() => onCategory(category === key ? null : key)}
+                  className="storage-hover-zoom flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--bg-inset)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[rgba(108,184,216,0.16)] aria-pressed:text-[var(--text-primary)] aria-pressed:shadow-[0_2px_10px_rgba(108,184,216,0.14)]"
+                >
+                  <span className="size-2 shrink-0 rounded-xs" style={{ backgroundColor: categories[key].accent }} aria-hidden="true" />
+                  <span>{categories[key].label}</span>
+                  <span className="num text-[10.5px] text-muted">{formatShare(categoryBytes[key] ?? 0, totalBytes)}</span>
+                </button>
+              ))}
+
+            {excludedCount > 0 && (
+              <button
+                type="button"
+                onClick={onClearExcluded}
+                className="storage-hover-zoom ml-auto inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-[rgba(232,168,76,0.14)] px-2 text-[11px] font-medium text-[var(--amber)] hover:bg-[rgba(232,168,76,0.22)]"
+                title="Restore temporarily hidden folders"
+              >
+                <EyeOff size={11} aria-hidden="true" />
+                <span>{excludedCount} hidden · Reset</span>
+              </button>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Collapsed Ancestors Popover Portal */}
       {overflowOpen && overflowPos && createPortal(

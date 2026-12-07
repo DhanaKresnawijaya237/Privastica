@@ -1,5 +1,14 @@
 import { useState } from "react";
-import { Cpu, HardDrive, LayoutGrid, MemoryStick, Monitor, Settings, Thermometer } from "lucide-react";
+import {
+  CircuitBoard,
+  Cpu,
+  HardDrive,
+  LayoutGrid,
+  MemoryStick,
+  Monitor,
+  Settings,
+  Thermometer,
+} from "lucide-react";
 import iconUrl from "../../../assets/icon.svg";
 import { useNetworkList, useTelemetryStore } from "../../stores/telemetryStore";
 import { routes, useUiStore, type Route } from "../../stores/uiStore";
@@ -8,7 +17,8 @@ import { SettingsDialog } from "./SettingsDialog";
 
 const icons = {
   overview: LayoutGrid,
-  "cpu-gpu": Cpu,
+  cpu: Cpu,
+  gpu: CircuitBoard,
   memory: MemoryStick,
   storage: HardDrive,
   "network-display": Monitor,

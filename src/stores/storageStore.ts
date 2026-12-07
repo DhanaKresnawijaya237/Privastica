@@ -3,6 +3,7 @@ import type { BlockResizeTarget } from "../components/treemap/resizableLayout";
 import { SYNTHETIC_START } from "../contracts/storage";
 import type {
   BloatSummary,
+  CachedDriveSummary,
   FileCategory,
   ScanMethod,
   StorageFilterPreset,
@@ -11,7 +12,14 @@ import type {
   StorageScanEvent,
   StorageSubtreeResponse,
 } from "../contracts/storage";
-import { cancelScan, getBloatSummary, getStorageSubtree, scanDrive } from "../services/ipc";
+import {
+  cancelScan,
+  getBloatSummary,
+  getStorageSubtree,
+  listCachedDrives,
+  loadCachedDrive,
+  scanDrive,
+} from "../services/ipc";
 
 export type ScanStatus = "idle" | "scanning" | "complete" | "error";
 export type ViewMode = "treemap" | "list" | "split";
@@ -22,7 +30,14 @@ export interface DriveScanSummary {
   totalBytes: number;
   durationMs: number;
   method: ScanMethod;
+  scannedAtUnix?: number;
+  fromCache?: boolean;
   fallbackReason?: string;
+}
+
+function normalizeDriveKey(drive: string): string {
+  const match = drive.trim().match(/^([a-zA-Z])(?::[\\/]?)?$/);
+  return match ? `${match[1].toUpperCase()}:\\` : drive;
 }
 
 interface StorageState {
@@ -33,6 +48,7 @@ interface StorageState {
   scanResult: Extract<StorageScanEvent, { type: "complete" }> | null;
   scanError: string | null;
   scannedDrives: Record<string, DriveScanSummary>;
+  cachedDrives: Record<string, CachedDriveSummary>;
 
   subtree: StorageSubtreeResponse | null;
   breadcrumb: StorageSubtreeResponse["breadcrumb"];
@@ -54,8 +70,11 @@ interface StorageState {
   inspectorWidth: number;
   inspectorCollapsed: boolean;
   driveStripExpanded: boolean | null;
+  filtersExpanded: boolean;
 
   selectDrive: (drive: string) => void;
+  refreshCachedDrives: () => Promise<void>;
+  restoreCachedDrive: (drive: string) => Promise<boolean>;
   startDriveScan: (drive: string, forceFull?: boolean) => void;
   stopDriveScan: () => Promise<void>;
   loadSubtree: (
@@ -82,6 +101,7 @@ interface StorageState {
   setInspectorWidth: (width: number) => void;
   toggleInspectorCollapsed: () => void;
   setDriveStripExpanded: (expanded: boolean | null) => void;
+  toggleFiltersExpanded: () => void;
   setViewError: (error: string) => void;
 }
 
@@ -108,6 +128,7 @@ export const useStorageStore = create<StorageState>((set, get) => ({
   scanResult: null,
   scanError: null,
   scannedDrives: {},
+  cachedDrives: {},
 
   subtree: null,
   breadcrumb: [],
@@ -129,17 +150,20 @@ export const useStorageStore = create<StorageState>((set, get) => ({
   inspectorWidth: 310,
   inspectorCollapsed: false,
   driveStripExpanded: null,
+  filtersExpanded: true,
 
   selectDrive: (drive) => {
     const state = get();
     if (state.selectedDrive === drive) return;
-    const cached = state.scannedDrives[drive];
+    const key = normalizeDriveKey(drive);
+    const scanned = state.scannedDrives[drive] ?? state.scannedDrives[key];
+    const diskCached = state.cachedDrives[drive] ?? state.cachedDrives[key];
     subtreeRequestToken++;
     set({
       selectedDrive: drive,
-      scanStatus: state.activeScanDrive === drive ? "scanning" : cached ? "complete" : "idle",
+      scanStatus: state.activeScanDrive === drive ? "scanning" : scanned ? "complete" : "idle",
       scanProgress: state.activeScanDrive === drive ? state.scanProgress : null,
-      scanResult: cached ? { type: "complete", ...cached } : null,
+      scanResult: scanned ? { type: "complete", ...scanned } : null,
       scanError: null,
       subtree: null,
       breadcrumb: [],
@@ -155,9 +179,89 @@ export const useStorageStore = create<StorageState>((set, get) => ({
       excludedIds: [],
       customLayoutTarget: null,
     });
-    if (cached && state.activeScanDrive !== drive) {
-      void get().loadSubtree(drive, cached.rootId);
+    if (state.activeScanDrive !== drive) {
+      if (scanned) {
+        void get().loadSubtree(drive, scanned.rootId);
+        void get().refreshBloatSummary(drive);
+      } else if (diskCached) {
+        void get().restoreCachedDrive(drive);
+      }
+    }
+  },
+
+  refreshCachedDrives: async () => {
+    try {
+      const list = await listCachedDrives();
+      const map: Record<string, CachedDriveSummary> = {};
+      for (const item of list) {
+        map[normalizeDriveKey(item.drive)] = item;
+      }
+      set({ cachedDrives: map });
+      const latest = get();
+      const sel = latest.selectedDrive;
+      if (
+        sel
+        && latest.activeScanDrive !== sel
+        && !latest.subtree
+        && !latest.loadingSubtree
+        && latest.scanStatus === "idle"
+      ) {
+        const key = normalizeDriveKey(sel);
+        if (map[key]) {
+          void get().restoreCachedDrive(sel);
+        }
+      }
+    } catch {
+      // Non-fatal: cache listing is best-effort
+    }
+  },
+
+  restoreCachedDrive: async (drive) => {
+    const state = get();
+    if (state.activeScanDrive === drive) return false;
+    const request = ++subtreeRequestToken;
+    set({ loadingSubtree: true, viewError: "" });
+    try {
+      const restored = await loadCachedDrive(drive);
+      if (request !== subtreeRequestToken || get().selectedDrive !== drive) return false;
+      const key = normalizeDriveKey(drive);
+      const summary: DriveScanSummary = {
+        rootId: restored.rootId,
+        totalBytes: restored.totalBytes,
+        durationMs: restored.durationMs,
+        method: restored.method,
+        scannedAtUnix: restored.scannedAtUnix,
+        fromCache: true,
+        fallbackReason: restored.fallbackReason,
+      };
+      set((prev) => ({
+        scannedDrives: { ...prev.scannedDrives, [drive]: summary },
+        cachedDrives: { ...prev.cachedDrives, [key]: restored },
+        scanStatus: "complete",
+        scanProgress: null,
+        scanResult: {
+          type: "complete",
+          rootId: restored.rootId,
+          totalBytes: restored.totalBytes,
+          durationMs: restored.durationMs,
+          method: restored.method,
+          fallbackReason: restored.fallbackReason,
+        },
+        scanError: null,
+      }));
+      await get().loadSubtree(drive, restored.rootId);
       void get().refreshBloatSummary(drive);
+      return true;
+    } catch {
+      if (request === subtreeRequestToken && get().selectedDrive === drive) {
+        const key = normalizeDriveKey(drive);
+        set((prev) => {
+          const nextCached = { ...prev.cachedDrives };
+          delete nextCached[key];
+          return { cachedDrives: nextCached, loadingSubtree: false };
+        });
+      }
+      return false;
     }
   },
 
@@ -193,16 +297,30 @@ export const useStorageStore = create<StorageState>((set, get) => ({
         }
 
         if (event.type === "complete") {
+          const scannedAtUnix = Math.floor(Date.now() / 1000);
+          const key = normalizeDriveKey(drive);
           const summary: DriveScanSummary = {
             rootId: event.rootId,
             totalBytes: event.totalBytes,
             durationMs: event.durationMs,
             method: event.method,
+            scannedAtUnix,
+            fromCache: false,
+            fallbackReason: event.fallbackReason,
+          };
+          const cachedEntry: CachedDriveSummary = {
+            drive: key,
+            rootId: event.rootId,
+            totalBytes: event.totalBytes,
+            durationMs: event.durationMs,
+            method: event.method,
+            scannedAtUnix,
             fallbackReason: event.fallbackReason,
           };
           set((prev) => ({
             activeScanDrive: prev.activeScanDrive === drive ? null : prev.activeScanDrive,
             scannedDrives: { ...prev.scannedDrives, [drive]: summary },
+            cachedDrives: { ...prev.cachedDrives, [key]: cachedEntry },
             ...(prev.selectedDrive === drive
               ? { scanStatus: "complete", scanProgress: null, scanResult: event, scanError: null }
               : {}),
@@ -283,20 +401,81 @@ export const useStorageStore = create<StorageState>((set, get) => ({
       if (request !== subtreeRequestToken || get().selectedDrive !== drive) return;
       const message = String(error);
       if (message.includes("Scan this drive first")) {
-        set((prev) => {
-          const nextScanned = { ...prev.scannedDrives };
-          delete nextScanned[drive];
-          return {
-            scannedDrives: nextScanned,
-            scanStatus: "idle",
-            subtree: null,
-            breadcrumb: [],
-            bloatSummary: null,
-            loadingSubtree: false,
-            viewError: "",
+        try {
+          const prevSummary = get().scannedDrives[drive];
+          const restored = await loadCachedDrive(drive);
+          if (request !== subtreeRequestToken || get().selectedDrive !== drive) return;
+          const key = normalizeDriveKey(drive);
+          const summary: DriveScanSummary = {
+            rootId: restored.rootId,
+            totalBytes: restored.totalBytes,
+            durationMs: restored.durationMs,
+            method: restored.method,
+            scannedAtUnix: restored.scannedAtUnix,
+            fromCache: true,
+            fallbackReason: restored.fallbackReason,
           };
-        });
-        return;
+          const remappedNodeId =
+            prevSummary != null && nodeId >= prevSummary.rootId && nodeId < SYNTHETIC_START
+              ? restored.rootId + (nodeId - prevSummary.rootId)
+              : restored.rootId;
+          set((prev) => ({
+            scannedDrives: { ...prev.scannedDrives, [drive]: summary },
+            cachedDrives: { ...prev.cachedDrives, [key]: restored },
+            scanStatus: "complete",
+            scanResult: {
+              type: "complete",
+              rootId: restored.rootId,
+              totalBytes: restored.totalBytes,
+              durationMs: restored.durationMs,
+              method: restored.method,
+              fallbackReason: restored.fallbackReason,
+            },
+          }));
+          const retryView = await getStorageSubtree(drive, remappedNodeId, maxDepth, 0.0025, {
+            maxNodes: 420,
+            groupBy,
+            filterPreset,
+          }).catch(() =>
+            getStorageSubtree(drive, restored.rootId, maxDepth, 0.0025, {
+              maxNodes: 420,
+              groupBy,
+              filterPreset,
+            }),
+          );
+          if (request !== subtreeRequestToken || get().selectedDrive !== drive) return;
+          set({
+            subtree: retryView,
+            breadcrumb: retryView.breadcrumb,
+            loadingSubtree: false,
+            selectedNode: null,
+            selectedIds: [],
+            hoveredNodeId: null,
+            customLayoutTarget: null,
+          });
+          void get().refreshBloatSummary(drive);
+          return;
+        } catch {
+          if (request !== subtreeRequestToken || get().selectedDrive !== drive) return;
+          const key = normalizeDriveKey(drive);
+          set((prev) => {
+            const nextScanned = { ...prev.scannedDrives };
+            delete nextScanned[drive];
+            const nextCached = { ...prev.cachedDrives };
+            delete nextCached[key];
+            return {
+              scannedDrives: nextScanned,
+              cachedDrives: nextCached,
+              scanStatus: "idle",
+              subtree: null,
+              breadcrumb: [],
+              bloatSummary: null,
+              loadingSubtree: false,
+              viewError: "",
+            };
+          });
+          return;
+        }
       }
       set({ loadingSubtree: false, viewError: message });
     }
@@ -424,6 +603,8 @@ export const useStorageStore = create<StorageState>((set, get) => ({
   toggleInspectorCollapsed: () => set((state) => ({ inspectorCollapsed: !state.inspectorCollapsed })),
 
   setDriveStripExpanded: (driveStripExpanded) => set({ driveStripExpanded }),
+
+  toggleFiltersExpanded: () => set((state) => ({ filtersExpanded: !state.filtersExpanded })),
 
   setViewError: (viewError) => set({ viewError }),
 }));

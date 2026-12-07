@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Copy, Pin, RotateCcw, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Pin, RotateCcw, Search } from "lucide-react";
 import { UPlotSparkline, type ChartSeries } from "../components/charts/UPlotSparkline";
 import { TelemetryValue } from "../components/layout/TelemetryValue";
 import type { DriverInfo } from "../contracts/system";
@@ -10,7 +10,6 @@ import { useSensorsList, useStaticSystemInfo, useTelemetryStore } from "../store
 import { useUiStore } from "../stores/uiStore";
 import { formatCount } from "../utils/format";
 
-const pill = "status-tag cursor-pointer border-0 transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[rgba(108,184,216,0.14)] aria-pressed:text-[var(--text-primary)]";
 const select = "status-tag cursor-pointer border-0 bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)]";
 const sensorGroups = ["All", "CPU", "GPU", "Motherboard", "Storage", "Network"];
 const sensorTypes = [
@@ -23,7 +22,12 @@ const driverColumnLayout = "grid grid-cols-[minmax(180px,2fr)_minmax(80px,0.9fr)
 const rowHeight = 38;
 const sortNames = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-type SensorRow = { key: string; group: string; name: string } | { key: string; sensor: SensorReading };
+type SensorSortKey = "name" | "value" | "min" | "max" | "unit";
+type SensorSort = { key: SensorSortKey; direction: "asc" | "desc" } | null;
+
+type SensorRow =
+  | { key: string; groupKey: string; group: string; name: string; sensorCount: number; collapsed: boolean }
+  | { key: string; sensor: SensorReading };
 type DriverColumn = keyof DriverInfo;
 const driverColumns: { key: DriverColumn; label: string }[] = [
   { key: "deviceName", label: "Device" },
@@ -31,6 +35,14 @@ const driverColumns: { key: DriverColumn; label: string }[] = [
   { key: "provider", label: "Provider" },
   { key: "version", label: "Version" },
   { key: "date", label: "Driver date" },
+];
+
+const sensorColumns: { key: SensorSortKey; label: string; align: "left" | "right" | "center"; numeric: boolean }[] = [
+  { key: "name", label: "Sensor", align: "left", numeric: false },
+  { key: "value", label: "Current", align: "right", numeric: true },
+  { key: "min", label: "Min", align: "right", numeric: true },
+  { key: "max", label: "Max", align: "right", numeric: true },
+  { key: "unit", label: "Unit", align: "center", numeric: false },
 ];
 
 function searchTokens(query: string) {
@@ -48,7 +60,32 @@ function driverClassMatches(filter: string, deviceClass: string) {
     || (filter === "Storage" && ["diskdrive", "hdc", "scsiadapter", "volume"].includes(category));
 }
 
-function getSensorRows(sensors: SensorReading[], query: string, group: string, type: string, sensorId: string | null) {
+function compareSensors(a: SensorReading, b: SensorReading, sort: NonNullable<SensorSort>): number {
+  const dir = sort.direction === "asc" ? 1 : -1;
+  if (sort.key === "value" || sort.key === "min" || sort.key === "max") {
+    const av = a[sort.key];
+    const bv = b[sort.key];
+    const aValid = typeof av === "number" && Number.isFinite(av);
+    const bValid = typeof bv === "number" && Number.isFinite(bv);
+    if (!aValid && !bValid) return sortNames.compare(a.name, b.name);
+    if (!aValid) return 1;
+    if (!bValid) return -1;
+    if (av !== bv) return (av - bv) * dir;
+    return sortNames.compare(a.name, b.name);
+  }
+  const cmp = sortNames.compare(a[sort.key] || "", b[sort.key] || "") * dir;
+  return cmp !== 0 ? cmp : sortNames.compare(a.name, b.name);
+}
+
+function getSensorRows(
+  sensors: SensorReading[],
+  query: string,
+  group: string,
+  type: string,
+  sensorId: string | null,
+  collapsedGroups: ReadonlySet<string>,
+  sort: SensorSort,
+) {
   const tokens = searchTokens(query);
   const groups = new Map<string, SensorReading[]>();
   let count = 0;
@@ -65,12 +102,25 @@ function getSensorRows(sensors: SensorReading[], query: string, group: string, t
     else groups.set(key, [sensor]);
     count++;
   }
+  const groupKeys: string[] = [];
   const rows: SensorRow[] = [];
   for (const [key, readings] of groups) {
-    rows.push({ key: `hardware-${key}`, group: readings[0].hardwareGroup, name: readings[0].hardwareName });
-    for (const sensor of readings) rows.push({ key: sensor.id, sensor });
+    groupKeys.push(key);
+    const collapsed = collapsedGroups.has(key);
+    rows.push({
+      key: `hardware-${key}`,
+      groupKey: key,
+      group: readings[0].hardwareGroup,
+      name: readings[0].hardwareName,
+      sensorCount: readings.length,
+      collapsed,
+    });
+    if (!collapsed) {
+      const ordered = sort ? [...readings].sort((a, b) => compareSensors(a, b, sort)) : readings;
+      for (const sensor of ordered) rows.push({ key: sensor.id, sensor });
+    }
   }
-  return { rows, count };
+  return { rows, count, groupKeys };
 }
 
 function SearchInput({ label, query, onChange }: { label: string; query: string; onChange: (query: string) => void }) {
@@ -86,7 +136,17 @@ function SearchInput({ label, query, onChange }: { label: string; query: string;
 function FilterPills({ label, choices, value, onChange }: { label: string; choices: string[]; value: string; onChange: (option: string) => void }) {
   return (
     <div className="flex flex-wrap gap-1.5" role="group" aria-label={label}>
-      {choices.map((choice) => <button key={choice} className={pill} type="button" aria-pressed={choice === value} onClick={() => onChange(choice)}>{choice}</button>)}
+      {choices.map((choice) => (
+        <button
+          key={choice}
+          className="filter-pill"
+          type="button"
+          aria-pressed={choice === value}
+          onClick={() => onChange(choice)}
+        >
+          {choice}
+        </button>
+      ))}
     </div>
   );
 }
@@ -109,13 +169,17 @@ function HardwareSensors() {
   const togglePin = useUiStore((state) => state.togglePinnedSensor);
   const [group, setGroup] = useState("All");
   const [type, setType] = useState("All");
+  const [sort, setSort] = useState<SensorSort>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [resetting, setResetting] = useState(false);
   const [notice, setNotice] = useState<{ text: string; failed?: boolean }>();
   const scroll = useRef<HTMLDivElement>(null);
-  const { rows, count } = useMemo(
-    () => getSensorRows(sensors, query, group, type, sensorId),
-    [sensors, query, group, type, sensorId],
+
+  const { rows, count, groupKeys } = useMemo(
+    () => getSensorRows(sensors, query, group, type, sensorId, collapsedGroups, sort),
+    [sensors, query, group, type, sensorId, collapsedGroups, sort],
   );
+
   const list = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroll.current,
@@ -127,18 +191,61 @@ function HardwareSensors() {
 
   useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;
-  }, [query, group, type, sensorId]);
+  }, [query, group, type, sensorId, sort]);
 
   useLayoutEffect(() => {
     if (sensorId) {
       setGroup("All");
       setType("All");
+      const target = sensors.find((s) => s.id === sensorId);
+      if (target) {
+        const key = `${target.hardwareGroup}\0${target.hardwareName}`;
+        setCollapsedGroups((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
     }
-  }, [sensorId]);
+  }, [sensorId, sensors]);
 
   useEffect(() => {
     if (sensorId) scroll.current?.focus({ preventScroll: true });
   }, [sensorId]);
+
+  function toggleGroup(groupKey: string) {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  }
+
+  const allCollapsed = groupKeys.length > 0 && groupKeys.every((key) => collapsedGroups.has(key));
+
+  function toggleAllGroups() {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (allCollapsed) {
+        for (const key of groupKeys) next.delete(key);
+      } else {
+        for (const key of groupKeys) next.add(key);
+      }
+      return next;
+    });
+  }
+
+  function cycleSort(key: SensorSortKey, numeric: boolean) {
+    setSort((prev) => {
+      const firstDir: "asc" | "desc" = numeric ? "desc" : "asc";
+      const secondDir: "asc" | "desc" = numeric ? "asc" : "desc";
+      if (!prev || prev.key !== key) return { key, direction: firstDir };
+      if (prev.direction === firstDir) return { key, direction: secondDir };
+      return null;
+    });
+  }
 
   async function reset() {
     setResetting(true);
@@ -167,8 +274,21 @@ function HardwareSensors() {
               {sensorTypes.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
-          <button type="button" className={`${pill} inline-flex min-h-8 items-center gap-1.5 disabled:cursor-default disabled:opacity-50`}
-            onClick={() => void reset()} disabled={resetting || !sensors.length}>
+          {groupKeys.length > 1 && (
+            <button
+              type="button"
+              className="filter-pill"
+              onClick={toggleAllGroups}
+            >
+              {allCollapsed ? "Expand all" : "Collapse all"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="filter-pill disabled:cursor-default disabled:opacity-50"
+            onClick={() => void reset()}
+            disabled={resetting || !sensors.length}
+          >
             <RotateCcw size={13} aria-hidden="true" />Reset Min/Max
           </button>
         </div>
@@ -184,23 +304,57 @@ function HardwareSensors() {
           <div className="min-w-[540px]">
             <div role="rowgroup" className="sticky top-0 z-10 bg-[var(--bg-card)]">
               <div role="row" aria-rowindex={1} className={`${columnLayout} border-b border-[var(--border-hairline)] text-xs text-[var(--text-muted)]`} style={{ height: rowHeight }}>
-                {["Sensor", "Current", "Min", "Max", "Unit", "History"].map((heading, index) =>
-                  <span key={heading} role="columnheader" className={index >= 1 && index <= 3 ? "text-right" : index > 3 ? "text-center" : ""}>{heading}</span>)}
+                {sensorColumns.map(({ key, label, align, numeric }) => {
+                  const active = sort?.key === key;
+                  const alignClass = align === "right" ? "justify-end text-right" : align === "center" ? "justify-center text-center" : "justify-start text-left";
+                  return (
+                    <span
+                      key={key}
+                      role="columnheader"
+                      aria-sort={active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}
+                      className={`flex ${alignClass}`}
+                    >
+                      <button
+                        type="button"
+                        className={`sensor-sort-btn${active ? " active" : ""}`}
+                        onClick={() => cycleSort(key, numeric)}
+                      >
+                        <span>{label}</span>
+                        {active && <span aria-hidden="true">{sort.direction === "asc" ? "↑" : "↓"}</span>}
+                      </button>
+                    </span>
+                  );
+                })}
+                <span role="columnheader" className="text-center">History</span>
               </div>
             </div>
             <div role="rowgroup" className="relative" style={{ height: list.getTotalSize() }}>
               {list.getVirtualItems().map((item) => {
                 const row = rows[item.index];
                 const style = { height: rowHeight, transform: `translateY(${item.start - rowHeight}px)` };
-                if (!("sensor" in row)) return (
-                  <div role="row" aria-rowindex={item.index + 2} key={item.key} style={style}
-                    className="absolute inset-x-0 top-0 flex items-center border-y border-[var(--border-hairline)] bg-[var(--bg-card)] px-3">
-                    <span role="rowheader" aria-colspan={6} className="min-w-0 truncate text-xs font-medium text-[var(--text-secondary)]"
-                      title={`${row.group} · ${row.name}`}>
-                      <span className="mr-2 text-[var(--sky)]">{row.group}</span>{row.name}
-                    </span>
-                  </div>
-                );
+                if (!("sensor" in row)) {
+                  return (
+                    <div role="row" aria-rowindex={item.index + 2} key={item.key} style={style}
+                      className="absolute inset-x-0 top-0 flex items-center border-y border-[var(--border-hairline)] bg-[var(--bg-card)]">
+                      <button
+                        type="button"
+                        aria-expanded={!row.collapsed}
+                        className="sensor-group-btn"
+                        onClick={() => toggleGroup(row.groupKey)}
+                        title={`${row.collapsed ? "Expand" : "Collapse"} ${row.group} · ${row.name}`}
+                      >
+                        {row.collapsed
+                          ? <ChevronRight size={14} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                          : <ChevronDown size={14} className="shrink-0 text-[var(--sky)]" aria-hidden="true" />}
+                        <span className="shrink-0 font-semibold text-[var(--sky)]">{row.group}</span>
+                        <span className="min-w-0 truncate text-[var(--text-secondary)]">{row.name}</span>
+                        <span className="num ml-auto shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)]">
+                          {formatCount(row.sensorCount)} {row.sensorCount === 1 ? "sensor" : "sensors"}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                }
                 const { sensor } = row;
                 const isPinned = pinned.includes(sensor.id);
                 const pinLabel = isPinned ? `Unpin ${sensor.name}` : `Pin ${sensor.name}`;
@@ -298,10 +452,15 @@ function SignedDrivers() {
                 {driverColumns.map(({ key, label }) => (
                   <span key={key} role="columnheader"
                     aria-sort={sort.key === key ? (sort.ascending ? "ascending" : "descending") : undefined}>
-                    <button className="cursor-pointer font-medium hover:text-[var(--text-primary)]" type="button" onClick={() => setSort({
-                      key, ascending: sort.key === key ? !sort.ascending : true,
-                    })}>
-                      {label}{sort.key === key && <span aria-hidden="true">{sort.ascending ? " ↑" : " ↓"}</span>}
+                    <button
+                      className={`sensor-sort-btn${sort.key === key ? " active" : ""}`}
+                      type="button"
+                      onClick={() => setSort({
+                        key, ascending: sort.key === key ? !sort.ascending : true,
+                      })}
+                    >
+                      <span>{label}</span>
+                      {sort.key === key && <span aria-hidden="true">{sort.ascending ? "↑" : "↓"}</span>}
                     </button>
                   </span>
                 ))}
@@ -365,12 +524,28 @@ export default function SensorsPage() {
 
   return (
     <section className="card span-12 sensors-shell" aria-label="Sensors and drivers">
-      <div role="group" aria-label="Sensor and driver views" className="mb-3 flex shrink-0 flex-wrap gap-2">
-        <button type="button" className={`${pill} min-h-8`} aria-pressed={!showDrivers} onClick={() => setDrivers(false)}>Hardware Sensors</button>
-        <button type="button" className={`${pill} min-h-8`} aria-pressed={showDrivers} onClick={() => {
-          if (sensorId) useUiStore.getState().setSensorQuery("");
-          setDrivers(true);
-        }}>Signed Drivers</button>
+      <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
+        <div role="group" aria-label="Sensor and driver views" className="seg-group">
+          <button
+            type="button"
+            className="seg-btn"
+            aria-pressed={!showDrivers}
+            onClick={() => setDrivers(false)}
+          >
+            Hardware Sensors
+          </button>
+          <button
+            type="button"
+            className="seg-btn"
+            aria-pressed={showDrivers}
+            onClick={() => {
+              if (sensorId) useUiStore.getState().setSensorQuery("");
+              setDrivers(true);
+            }}
+          >
+            Signed Drivers
+          </button>
+        </div>
       </div>
       {showDrivers ? <SignedDrivers /> : <HardwareSensors />}
     </section>

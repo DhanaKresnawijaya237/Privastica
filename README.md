@@ -4,21 +4,25 @@ Privastica is a local Windows system monitor with hardware sensors, frame-rate m
 
 ## Screenshots
 
-**Overview with live Windows telemetry**
+**Overview with live Windows telemetry, GPU switcher, and reorderable rows**
 
-![Privastica Overview showing live CPU, GPU, memory, storage, display, and network readings](docs/screenshots/overview.png)
+![Privastica Overview showing live CPU, GPU, memory, storage, display, and pinned sensor readings](docs/screenshots/overview.png)
 
-**Storage treemap with sample data**
+**Storage treemap workspace with Bloat Radar, collapsible filters, and saved scan cache**
 
-![Privastica Storage view showing a treemap, drive usage, and a folder inspector](docs/screenshots/storage.png)
+![Privastica Storage view showing a treemap, Bloat Radar, drive usage, and folder inspector](docs/screenshots/storage.png)
+
+**Hardware Sensors & Signed Drivers with collapsible groups and per-column sorting**
+
+![Privastica Sensors view showing collapsible hardware groups, live sparklines, and sortable columns](docs/screenshots/sensors.png)
 
 ## Features
 
-- Live CPU, GPU, memory, network, display, and hardware sensor views. Pin up to four sensors to Overview.
-- Drive-space treemap with Standard Walk scanning and raw NTFS MFT scanning when run as administrator.
-- Settings for the polling interval, Windows startup, and tray behavior. The app remembers the last view and pinned sensors.
-- A Windows tray icon with live stats, a polling pause control, and Quit. Closing the main window hides it to the tray by default.
-- A draggable, always-on-top Mini-Overlay with CPU, GPU, RAM, and network readings. FPS appears during active capture. Position and opacity persist between sessions.
+- Dedicated **Overview**, **CPU**, **GPU**, **Memory**, **Storage**, **Network & Display**, and **Sensors** views. Switch between integrated and discrete GPUs (persisted across Overview, GPU view, tray tooltip, and Mini-Overlay), reorder Overview rows, and pin up to four sensors.
+- **Storage workspace** with Standard Walk scanning, instant raw NTFS `$MFT` scanning + USN journal fast sync when elevated, Bloat Radar presets, exact-area resizable treemap tiles, a collapsible Filters latch, and persistent on-disk scan caches (auto-restored on reopen while idle RAM indexes evict after 2 minutes).
+- **Sensors & Drivers** with collapsible hardware groups, live sparklines, per-column sorting (`Sensor`, `Current`, `Min`, `Max`, `Unit`), and a searchable Signed Drivers inventory.
+- **Low-memory tray mode:** Closing the main window destroys the main WebView2 (~42 MB idle RAM) and restores it cleanly in under a second. Mini-Overlay shares the same WebView2 environment and persists position and opacity (down to 0% fully transparent).
+- **Automatic elevation (opt-out):** Requests Administrator permission on startup by default for instant MFT scans, full sensors, and FPS capture, with a one-click opt-out in Settings.
 
 ## Architecture
 

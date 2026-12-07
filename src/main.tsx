@@ -1,7 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
-import CpuGpuPage from "./pages/CpuGpuPage";
+import CpuPage from "./pages/CpuPage";
+import GpuPage from "./pages/GpuPage";
 import MemoryPage from "./pages/MemoryPage";
 import NetworkDisplayPage from "./pages/NetworkDisplayPage";
 import OverviewPage from "./pages/OverviewPage";
@@ -11,7 +12,8 @@ import { loadDesktopSettings } from "./stores/uiStore";
 
 const pages = {
   overview: OverviewPage,
-  "cpu-gpu": CpuGpuPage,
+  cpu: CpuPage,
+  gpu: GpuPage,
   memory: MemoryPage,
   storage: StoragePage,
   "network-display": NetworkDisplayPage,

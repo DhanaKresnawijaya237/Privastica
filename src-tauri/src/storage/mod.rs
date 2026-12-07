@@ -1,22 +1,23 @@
 mod actions;
 mod arena;
+mod cache;
 mod classifier;
 mod mft_scanner;
 mod query;
 mod usn_sync;
 mod walk_scanner;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::contracts::{
-    BloatSummary, ScanMethod, StorageFilterPreset, StorageGroupBy, StorageScanEvent,
-    StorageSearchResponse, StorageSubtreeResponse,
+    BloatSummary, CachedDriveSummary, ScanMethod, StorageFilterPreset, StorageGroupBy,
+    StorageScanEvent, StorageSearchResponse, StorageSubtreeResponse,
 };
-use arena::StorageIndex;
+use arena::{ScanMeta, StorageIndex};
 use query::ViewOptions;
 
 pub use actions::{move_many_to_recycle_bin, move_to_recycle_bin, reveal_in_explorer};
@@ -28,6 +29,14 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 pub struct Storage {
     indexes: RwLock<HashMap<String, StorageIndex>>,
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    cache_dir: Option<PathBuf>,
+}
+
+pub(super) fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +92,72 @@ struct ScanOutcome {
 }
 
 impl Storage {
+    pub fn with_cache_dir(cache_dir: PathBuf) -> Self {
+        Self {
+            indexes: RwLock::default(),
+            active: Mutex::default(),
+            cache_dir: Some(cache_dir),
+        }
+    }
+
+    pub(super) fn persist_drive(&self, drive: &str) {
+        let Some(dir) = &self.cache_dir else {
+            return;
+        };
+        let indexes = self.indexes.read().unwrap();
+        if let Some(index) = indexes.get(drive)
+            && let Err(err) = cache::save(dir, drive, index)
+        {
+            eprintln!("Failed to persist storage cache for {drive}: {err}");
+        }
+    }
+
+    fn summary_for(drive: &str, index: &StorageIndex) -> CachedDriveSummary {
+        CachedDriveSummary {
+            drive: drive.to_owned(),
+            root_id: index.root_id,
+            total_bytes: index.sizes.first().copied().unwrap_or(0),
+            duration_ms: index.meta.duration_ms,
+            method: index.meta.method.clone(),
+            scanned_at_unix: index.meta.scanned_at_unix,
+            fallback_reason: index.meta.fallback_reason.clone(),
+        }
+    }
+
+    pub fn list_cached_drives(&self) -> Vec<CachedDriveSummary> {
+        let mut by_drive: BTreeMap<String, CachedDriveSummary> = self
+            .cache_dir
+            .as_deref()
+            .map(cache::list_headers)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|summary| (summary.drive.clone(), summary))
+            .collect();
+        let indexes = self.indexes.read().unwrap();
+        for (drive, index) in indexes.iter() {
+            by_drive.insert(drive.clone(), Self::summary_for(drive, index));
+        }
+        by_drive.into_values().collect()
+    }
+
+    pub fn load_cached_drive(&self, drive: &str) -> Result<CachedDriveSummary, String> {
+        let drive = drive_root(drive)?;
+        if let Some(index) = self.indexes.read().unwrap().get(&drive) {
+            return Ok(Self::summary_for(&drive, index));
+        }
+        let dir = self
+            .cache_dir
+            .as_deref()
+            .ok_or("Persistent storage cache is not configured.")?;
+        let (summary, index) = cache::load(dir, &drive)?;
+        let mut indexes = self.indexes.write().unwrap();
+        if let Some(existing) = indexes.get(&drive) {
+            return Ok(Self::summary_for(&drive, existing));
+        }
+        indexes.insert(drive, index);
+        Ok(summary)
+    }
+
     fn begin(&self, drive: &str) -> Result<Arc<AtomicBool>, String> {
         let mut active = self.active.lock().unwrap();
         if active.contains_key(drive) {
@@ -134,24 +209,41 @@ impl Storage {
                     }
                 }
             };
-            let mut active = storage.active.lock().unwrap();
             let event = match check_cancel(&cancel).and(outcome) {
                 Ok(outcome) => {
-                    if let Some(index) = outcome.new_index {
-                        storage.indexes.write().unwrap().insert(drive.clone(), index);
+                    let duration_ms = start.elapsed().as_millis() as u64;
+                    let meta = ScanMeta {
+                        duration_ms,
+                        method: outcome.method.clone(),
+                        scanned_at_unix: now_unix(),
+                        fallback_reason: outcome.fallback_reason.clone(),
+                    };
+                    {
+                        let mut indexes = storage.indexes.write().unwrap();
+                        if let Some(mut index) = outcome.new_index {
+                            index.meta = meta;
+                            indexes.insert(drive.clone(), index);
+                        } else if let Some(existing) = indexes.get_mut(&drive) {
+                            existing.meta = meta;
+                        }
                     }
+                    let persist_storage = storage.clone();
+                    let persist_drive = drive.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        persist_storage.persist_drive(&persist_drive);
+                    })
+                    .await;
                     StorageScanEvent::Complete {
                         root_id: outcome.root_id,
                         total_bytes: outcome.total_bytes,
-                        duration_ms: start.elapsed().as_millis() as u64,
+                        duration_ms,
                         method: outcome.method,
                         fallback_reason: outcome.fallback_reason,
                     }
                 }
                 Err(message) => StorageScanEvent::Error { message },
             };
-            active.remove(&drive);
-            drop(active);
+            storage.active.lock().unwrap().remove(&drive);
             on_event(event);
         });
         Ok(())
@@ -170,8 +262,12 @@ impl Storage {
         if volume.is_ntfs && crate::telemetry::capabilities::is_elevated() {
             #[cfg(windows)]
             if !force_full {
+                let drive_key = root.to_string_lossy();
+                if !self.indexes.read().unwrap().contains_key(drive_key.as_ref()) {
+                    let _ = self.load_cached_drive(drive_key.as_ref());
+                }
                 let mut indexes = self.indexes.write().unwrap();
-                if let Some(index) = indexes.get_mut(root.to_string_lossy().as_ref())
+                if let Some(index) = indexes.get_mut(drive_key.as_ref())
                     && index.identity == volume.identity
                 {
                     progress.update(ScanMethod::Usn, 0, 0);
@@ -387,6 +483,54 @@ mod tests {
         assert_eq!(storage.evict_all_idle(), 1);
         assert!(storage.get_bloat_summary("C").is_err());
         assert!(storage.get_bloat_summary("D").is_ok());
+    }
+
+    #[test]
+    fn persistent_cache_survives_idle_ram_eviction_and_reloads_on_demand() {
+        let dir = std::env::temp_dir().join(format!(
+            "privastica-storage-evict-reload-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let storage = Storage::with_cache_dir(dir.clone());
+        let mut index = StorageIndex::new(Path::new("C:\\"), 2000, IDENTITY);
+        let folder = index.add(0, "Games", true, 0, 1_700_000_000).unwrap();
+        index
+            .add(folder, "big.pak", false, 1024, 1_700_000_050)
+            .unwrap();
+        index.finish(&AtomicBool::new(false)).unwrap();
+        index.meta = ScanMeta {
+            duration_ms: 250,
+            method: ScanMethod::Mft,
+            scanned_at_unix: 1_770_000_123,
+            fallback_reason: None,
+        };
+        storage
+            .indexes
+            .write()
+            .unwrap()
+            .insert("C:\\".into(), index);
+        storage.persist_drive("C:\\");
+
+        assert_eq!(storage.evict_all_idle(), 1);
+        assert!(storage.get_bloat_summary("C:\\").is_err());
+
+        let cached = storage.list_cached_drives();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].drive, "C:\\");
+        assert_eq!(cached[0].total_bytes, 1024);
+
+        let loaded = storage.load_cached_drive("C:\\").unwrap();
+        assert_eq!(loaded.total_bytes, 1024);
+        assert_eq!(loaded.scanned_at_unix, 1_770_000_123);
+        let view = storage
+            .get_storage_subtree("C:\\", loaded.root_id, Some(2), Some(0.0))
+            .unwrap();
+        assert_eq!(view.root_id, loaded.root_id);
+        assert!(storage.get_bloat_summary("C:\\").is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

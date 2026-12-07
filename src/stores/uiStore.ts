@@ -1,11 +1,18 @@
 import { create } from "zustand";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { defaultSettings, type SettingsPatch, type UserSettings } from "../contracts/settings";
+import {
+  defaultOverviewRowOrder,
+  defaultSettings,
+  type OverviewRow,
+  type SettingsPatch,
+  type UserSettings,
+} from "../contracts/settings";
 import { getSettings, updateSettings, useMock } from "../services/ipc";
 
 export const routes = {
   overview: "Overview",
-  "cpu-gpu": "CPU & GPU",
+  cpu: "CPU",
+  gpu: "GPU",
   memory: "Memory",
   storage: "Storage",
   "network-display": "Network & Display",
@@ -15,6 +22,22 @@ export const routes = {
 export type Route = keyof typeof routes;
 export type PollingInterval = 500 | 1000 | 2000;
 export type NetworkUnitMode = "bitrate" | "byterate";
+
+export function normalizeOverviewRowOrder(order?: readonly string[] | null): OverviewRow[] {
+  const valid = new Set<string>(defaultOverviewRowOrder);
+  const out: OverviewRow[] = [];
+  if (order) {
+    for (const item of order) {
+      if (valid.has(item) && !out.includes(item as OverviewRow)) {
+        out.push(item as OverviewRow);
+      }
+    }
+  }
+  for (const row of defaultOverviewRowOrder) {
+    if (!out.includes(row)) out.push(row);
+  }
+  return out;
+}
 
 interface UiState extends UserSettings {
   settingsError: string;
@@ -27,6 +50,8 @@ interface UiState extends UserSettings {
   setRoute: (route: Route) => void;
   saveSettings: (patch: SettingsPatch) => Promise<void>;
   togglePinnedSensor: (id: string) => void;
+  setSelectedGpuId: (gpuId: string) => void;
+  setOverviewRowOrder: (order: OverviewRow[]) => void;
   setSearchOpen: (open: boolean) => void;
   toggleSidebar: () => void;
   setSensorQuery: (query: string) => void;
@@ -88,6 +113,25 @@ export const useUiStore = create<UiState>((set, get) => ({
       reportError(error);
     });
   },
+  setSelectedGpuId: (selectedGpuId) => {
+    const previous = get().selectedGpuId ?? null;
+    if (previous === selectedGpuId) return;
+    set({ selectedGpuId });
+    void persist({ selectedGpuId }).catch((error: unknown) => {
+      if (get().selectedGpuId === selectedGpuId) set({ selectedGpuId: previous });
+      reportError(error);
+    });
+  },
+  setOverviewRowOrder: (order) => {
+    const next = normalizeOverviewRowOrder(order);
+    const previous = normalizeOverviewRowOrder(get().overviewRowOrder);
+    if (next.every((row, index) => row === previous[index])) return;
+    set({ overviewRowOrder: next });
+    void persist({ overviewRowOrder: next }).catch((error: unknown) => {
+      if (get().overviewRowOrder === next) set({ overviewRowOrder: previous });
+      reportError(error);
+    });
+  },
   setSearchOpen: (searchOpen) => set({ searchOpen }),
   toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   setSensorQuery: (sensorQuery) => set({ sensorQuery, sensorId: null }),
@@ -109,10 +153,18 @@ export async function loadDesktopSettings() {
       ]);
     }
     const settings = await getSettings();
+    const rawRoute = settings.lastActiveRoute as string;
+    const migratedRoute: Route = rawRoute === "cpu-gpu"
+      ? "cpu"
+      : Object.prototype.hasOwnProperty.call(routes, rawRoute)
+        ? (rawRoute as Route)
+        : "overview";
     useUiStore.setState({
       ...settings,
-      lastActiveRoute: Object.prototype.hasOwnProperty.call(routes, settings.lastActiveRoute)
-        ? settings.lastActiveRoute : "overview",
+      autoElevate: settings.autoElevate ?? true,
+      lastActiveRoute: migratedRoute,
+      selectedGpuId: settings.selectedGpuId ?? null,
+      overviewRowOrder: normalizeOverviewRowOrder(settings.overviewRowOrder),
     });
   } catch (error) {
     reportError(error);
